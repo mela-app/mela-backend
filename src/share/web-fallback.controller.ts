@@ -11,13 +11,10 @@ import {
   androidIntent,
   appTarget,
   escapeHtml,
-  getMelaUrl,
   inAppBrowser,
   InstallLinks,
   installLinks,
   jsonForHtml,
-  requestOrigin,
-  testerProgram,
   withInstallReferrer,
 } from './share-page';
 
@@ -72,23 +69,22 @@ export class WebFallbackController {
     const isLive =
       stream?.status === StreamStatus.LIVE && stream.visibility === StreamVisibility.PUBLIC;
     const scheme = this.config.getOrThrow<string>('APP_URL_SCHEME');
-    const origin = requestOrigin(req);
-    const player = isLive ? this.playerConfig(id, scheme, origin) : null;
+    const player = isLive ? this.playerConfig(id, scheme) : null;
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     if (player) res.setHeader('Content-Security-Policy', this.playerCsp(player.firebase));
-    res.send(renderPage(stream, id, scheme, player, this.openLinks(id, scheme, origin, req)));
+    res.send(renderPage(stream, id, scheme, player, this.openLinks(id, scheme, req)));
   }
 
-  // Without Mela, Android lands on the early-access steps (or the store) and
-  // comes back to this live; another app's browser can't open apps, so goes
-  // to the steps page straight away (docs/features/share.md, "Early access").
-  private openLinks(id: string, scheme: string, origin: string, req?: Request): OpenLinks {
+  // Without Mela, Android lands on Google Play and comes back to this live
+  // once installed (docs/features/share.md).
+  private openLinks(id: string, scheme: string, req?: Request): OpenLinks {
     const deepLink = `${scheme}://live/${encodeURIComponent(id)}`;
     const target = appTarget(`live/${id}`);
     const agent = req?.get('user-agent') ?? '';
-    const getMela = testerProgram(this.config) ? getMelaUrl(origin, target) : null;
-    if (!target) return { open: deepLink, getMela: null };
-    if (inAppBrowser(agent) && getMela) return { open: getMela, getMela: null };
+    if (!target) return { open: deepLink, getApp: null };
+    const getApp = androidGetAppUrl(this.config, target);
+    // Another app's browser can't open apps: straight to the store.
+    if (inAppBrowser(agent)) return { open: getApp, getApp: null };
     // A computer or an iPhone can't open the Android app: the page offers the
     // live in this browser, and Mela for an Android phone.
     const device = deviceOf(agent);
@@ -96,7 +92,7 @@ export class WebFallbackController {
       const { androidInstallUrl, iosInstallUrl } = installLinks(this.config);
       return {
         open: device === 'iphone' && iosInstallUrl ? deepLink : null,
-        getMela: null,
+        getApp: null,
         device,
         storeUrl:
           device === 'iphone' && iosInstallUrl
@@ -105,19 +101,18 @@ export class WebFallbackController {
       };
     }
     // No user agent at all (no browser sends none): the plain app link.
-    if (!agent) return { open: deepLink, getMela };
+    if (!agent) return { open: deepLink, getApp };
     const { androidPackage } = installLinks(this.config);
-    const fallback = androidGetAppUrl(this.config, origin, target);
-    return { open: androidIntent(scheme, androidPackage, target, fallback), getMela };
+    return { open: androidIntent(scheme, androidPackage, target, getApp), getApp };
   }
 
-  private playerConfig(streamId: string, appScheme: string, origin: string): PlayerConfig {
+  private playerConfig(streamId: string, appScheme: string): PlayerConfig {
     const firebase = this.firebaseWebConfig();
     return {
       streamId,
       appScheme,
       ...installLinks(this.config),
-      androidInstallUrl: androidGetAppUrl(this.config, origin, appTarget(`live/${streamId}`)),
+      androidInstallUrl: androidGetAppUrl(this.config, appTarget(`live/${streamId}`)),
       ...(firebase && { firebase }),
     };
   }
@@ -162,8 +157,8 @@ export class WebFallbackController {
 interface OpenLinks {
   // Null where the app can't open (a computer; an iPhone without an App Store listing).
   open: string | null;
-  // "New to Mela?" - the early-access steps, while Mela is a closed test.
-  getMela: string | null;
+  // Android: "New to Mela?" - Google Play, coming back to this live once installed.
+  getApp: string | null;
   device?: Device;
   // Computers and iPhones: where to get Mela (the Play listing, or the App Store once there's one).
   storeUrl?: string;
@@ -190,12 +185,12 @@ interface StreamPreview {
 // computer or an iPhone - where this page shows only if the live couldn't
 // play here - try again, and get Mela for a phone.
 function actions(links: OpenLinks, isLive: boolean): string {
-  const getMela = links.getMela
+  const getApp = links.getApp
     ? `
-<a class="get" href="${escapeHtml(links.getMela)}">New to Mela? Get it here</a>`
+<a class="get" href="${escapeHtml(links.getApp)}">New to Mela? Get it on Google Play</a>`
     : '';
   if (!links.device || links.device === 'android') {
-    return `<a class="open" href="${escapeHtml(links.open ?? '')}">Open in Mela</a>${getMela}`;
+    return `<a class="open" href="${escapeHtml(links.open ?? '')}">Open in Mela</a>${getApp}`;
   }
   const retry = isLive
     ? `
@@ -220,7 +215,7 @@ function renderPage(
   id: string,
   scheme: string,
   player: PlayerConfig | null,
-  links: OpenLinks = { open: `${scheme}://live/${encodeURIComponent(id)}`, getMela: null },
+  links: OpenLinks = { open: `${scheme}://live/${encodeURIComponent(id)}`, getApp: null },
 ): string {
   const restricted =
     stream?.status === StreamStatus.LIVE &&

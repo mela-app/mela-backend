@@ -36,33 +36,6 @@ export function jsonForHtml(value: unknown): string {
   return JSON.stringify(value).replace(/</g, '\\u003c');
 }
 
-/**
- * Getting Mela while it's a Google Play closed test (docs/features/share.md,
- * "Early access"): join the testers' Google Group, opt in on Play, install.
- * Null once ANDROID_TESTER_GROUP_URL is blank - Play's public listing then.
- */
-export interface TesterProgram {
-  groupUrl: string;
-  // ANDROID_TESTER_OPT_IN_URL, or else Play's testing page for the package.
-  optInUrl: string;
-  storeUrl: string;
-}
-
-export function testerProgram(config: ConfigService): TesterProgram | null {
-  const groupUrl = config.get<string>('ANDROID_TESTER_GROUP_URL')?.trim();
-  if (!groupUrl || !/^https:\/\//i.test(groupUrl)) return null;
-  const androidPackage = config.getOrThrow<string>('ANDROID_APP_PACKAGE_NAME');
-  const optIn = config.get<string>('ANDROID_TESTER_OPT_IN_URL')?.trim();
-  return {
-    groupUrl,
-    optInUrl:
-      optIn && /^https:\/\//i.test(optIn)
-        ? optIn
-        : `https://play.google.com/apps/testing/${encodeURIComponent(androidPackage)}`,
-    storeUrl: `https://play.google.com/store/apps/details?id=${encodeURIComponent(androidPackage)}`,
-  };
-}
-
 /** What a share link opens in the app: `live/<id>` or `profile/<id>`. */
 export type AppTarget = `${'live' | 'profile'}/${string}`;
 
@@ -72,24 +45,13 @@ export function appTarget(value: unknown): AppTarget | null {
   return typeof value === 'string' && TARGET.test(value) ? (value as AppTarget) : null;
 }
 
-/** The early-access page, coming back to [target] once installed. Absolute with an [origin]. */
-export function getMelaUrl(origin: string, target: AppTarget | null): string {
-  return `${origin}/get-mela${target ? `?open=${encodeURIComponent(target)}` : ''}`;
-}
-
 /**
- * Where an Android phone without Mela goes: the early-access steps while
- * Mela is a closed test, else the store. Absolute: Chrome only follows an
- * intent's fallback to a full web address.
+ * Where an Android phone without Mela goes: the Play listing, telling the app
+ * once installed what was shared ([withInstallReferrer]). Absolute: Chrome only
+ * follows an intent's fallback to a full web address.
  */
-export function androidGetAppUrl(
-  config: ConfigService,
-  origin: string,
-  target: AppTarget | null,
-): string {
-  return testerProgram(config)
-    ? getMelaUrl(origin, target)
-    : withInstallReferrer(installLinks(config).androidInstallUrl, target);
+export function androidGetAppUrl(config: ConfigService, target: AppTarget | null): string {
+  return withInstallReferrer(installLinks(config).androidInstallUrl, target);
 }
 
 /**
@@ -101,12 +63,6 @@ export function androidGetAppUrl(
 export function withInstallReferrer(url: string, target: AppTarget | null): string {
   if (!target || !/^https:\/\/play\.google\.com\/store\/apps\/details\?/i.test(url)) return url;
   return `${url}&referrer=${encodeURIComponent(`mela_open=${target}`)}`;
-}
-
-/** This server's address as the browser reached it (behind the proxy: `trust proxy`). */
-export function requestOrigin(req?: { protocol: string; get(name: string): string | undefined }) {
-  const host = req?.get('host');
-  return host ? `${req!.protocol}://${host}` : '';
 }
 
 /**
