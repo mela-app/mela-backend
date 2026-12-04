@@ -272,19 +272,19 @@ describe('WebFallbackController', () => {
     expect(page()).toContain("This live doesn't exist or has ended.");
   });
 
-  describe('early access (docs/features/share.md)', () => {
+  describe('Android without Mela (docs/features/share.md)', () => {
     const request = (agent: string) =>
       ({
         protocol: 'https',
         get: (name: string) => ({ host: 'melalive.app', 'user-agent': agent })[name.toLowerCase()],
       }) as unknown as Request;
-    const getMela = `https://melalive.app/get-mela?open=${encodeURIComponent(`live/${LIVE}`)}`;
+    // Google Play, telling the app once installed to open this live - no tester steps.
+    const play =
+      'https://play.google.com/store/apps/details?id=com.gamblinglive.app' +
+      `&referrer=${encodeURIComponent(`mela_open=live/${LIVE}`)}`;
     const android = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/129.0 Mobile Safari/537.36';
 
     beforeEach(() => {
-      config.get.mockImplementation((key: string) =>
-        key === 'ANDROID_TESTER_GROUP_URL' ? 'https://groups.google.com/g/mela-tester' : undefined,
-      );
       findUnique.mockResolvedValue({
         title: 'Big night',
         status: StreamStatus.LIVE,
@@ -293,18 +293,22 @@ describe('WebFallbackController', () => {
       });
     });
 
-    it("the player's Get the app, and Open in Mela without the app, go to the tester steps for this live", async () => {
+    it("the player's Get the app, Open in Mela without the app, and New to Mela go to Google Play", async () => {
       await controller.show(LIVE, res, request(android));
 
-      expect(playerConfig().androidInstallUrl).toBe(getMela);
+      expect(playerConfig().androidInstallUrl).toBe(play);
       expect(page()).toContain(
         `href="intent://live/${LIVE}#Intent;scheme=gamblinglive;package=com.gamblinglive.app;` +
-          `S.browser_fallback_url=${encodeURIComponent(getMela)};end">Open in Mela`,
+          `S.browser_fallback_url=${encodeURIComponent(play)};end">Open in Mela`,
       );
-      expect(page()).toContain(`href="${getMela}">New to Mela? Get it here`);
+      expect(page()).toContain(
+        `href="${play.replace(/&/g, '&amp;')}">New to Mela? Get it on Google Play`,
+      );
+      expect(page()).not.toContain('get-mela');
+      expect(page()).not.toContain('tester');
     });
 
-    it("from TikTok's browser, Open in Mela goes straight to the steps - it can't open apps", async () => {
+    it("from TikTok's browser, Open in Mela goes straight to Google Play - it can't open apps", async () => {
       await controller.show(
         LIVE,
         res,
@@ -313,7 +317,7 @@ describe('WebFallbackController', () => {
         ),
       );
 
-      expect(page()).toContain(`href="${getMela}">Open in Mela`);
+      expect(page()).toContain(`href="${play.replace(/&/g, '&amp;')}">Open in Mela`);
     });
   });
 

@@ -90,40 +90,43 @@ describe('ProfileLinkController', () => {
     expect(page()).not.toContain('Get Mela for iPhone');
   });
 
-  describe('early access (docs/features/share.md)', () => {
+  describe('Android without Mela (docs/features/share.md)', () => {
     const request = (agent: string) =>
       ({
         protocol: 'https',
         get: (name: string) => ({ host: 'melalive.app', 'user-agent': agent })[name.toLowerCase()],
       }) as unknown as Request;
-    const getMela = `https://melalive.app/get-mela?open=${encodeURIComponent(`profile/${USER}`)}`;
+    // Google Play, telling the app once installed to open this profile - no tester steps.
+    const play =
+      'https://play.google.com/store/apps/details?id=com.melalive.app' +
+      `&referrer=${encodeURIComponent(`mela_open=profile/${USER}`)}`;
 
     beforeEach(() => {
-      settings({ ANDROID_TESTER_GROUP_URL: 'https://groups.google.com/g/mela-tester' });
+      settings({});
       findUnique.mockResolvedValue(ana);
     });
 
-    it('sends Android without Mela to the tester steps, coming back to this profile', async () => {
+    it('sends Android without Mela to Google Play, coming back to this profile', async () => {
       await controller.show(USER, res, request('Mozilla/5.0 (Linux; Android 14) Chrome/129.0'));
 
       expect(openConfig()).toEqual({
         androidIntent:
           `intent://profile/${USER}#Intent;scheme=melalive;package=com.melalive.app;` +
-          `S.browser_fallback_url=${encodeURIComponent(getMela)};end`,
+          `S.browser_fallback_url=${encodeURIComponent(play)};end`,
         iosStoreUrl: null,
         autoOpen: true,
       });
-      expect(page()).toContain(`href="${getMela}">Get Mela for Android`);
+      expect(page()).not.toContain('get-mela');
     });
 
-    it("doesn't try to open the app from TikTok's browser: the button leads to the steps", async () => {
+    it("doesn't try to open the app from TikTok's browser: the button leads to Google Play", async () => {
       await controller.show(
         USER,
         res,
         request('Mozilla/5.0 (Linux; Android 14; wv) Chrome/129.0 musical_ly_36.0.4'),
       );
 
-      expect(openConfig()).toEqual({ androidIntent: getMela, iosStoreUrl: null, autoOpen: false });
+      expect(openConfig()).toEqual({ androidIntent: play, iosStoreUrl: null, autoOpen: false });
     });
   });
 

@@ -15,7 +15,6 @@ import {
   InstallLinks,
   installLinks,
   jsonForHtml,
-  requestOrigin,
 } from './share-page';
 
 /** How the page's script sends a phone on - into the app, or to its store. */
@@ -58,11 +57,10 @@ export class ProfileLinkController {
         })
       : null;
     const profile = user?.status === UserStatus.ACTIVE ? user : null;
-    const origin = requestOrigin(req);
-    // Without Mela, Android gets the early-access steps (or the store), coming back to this profile.
+    // Without Mela, Android goes to Google Play, coming back to this profile once installed.
     const links = {
       ...installLinks(this.config),
-      androidInstallUrl: androidGetAppUrl(this.config, origin, appTarget(`profile/${id}`)),
+      androidInstallUrl: androidGetAppUrl(this.config, appTarget(`profile/${id}`)),
     };
     const inApp = inAppBrowser(req?.get('user-agent')) !== null;
     const nonce = randomBytes(16).toString('base64');
