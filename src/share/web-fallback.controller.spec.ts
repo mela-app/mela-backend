@@ -136,6 +136,7 @@ describe('WebFallbackController', () => {
     });
     await controller.show(LIVE, res);
     expect(playerConfig()).not.toHaveProperty('firebase');
+    expect(header('Cross-Origin-Opener-Policy')).toBeUndefined();
     expect(header('Content-Security-Policy')).not.toContain('apis.google.com');
     expect(header('Content-Security-Policy')).not.toContain('frame-src');
 
@@ -162,6 +163,8 @@ describe('WebFallbackController', () => {
       'frame-src https://mela-prod.firebaseapp.com;',
     );
     expect(header('Content-Security-Policy')).toContain("frame-ancestors 'none'");
+    // The popup must be able to report back to this page.
+    expect(header('Cross-Origin-Opener-Policy')).toBe('same-origin-allow-popups');
   });
 
   it("keeps the player's settings from breaking out of their script tag", async () => {
