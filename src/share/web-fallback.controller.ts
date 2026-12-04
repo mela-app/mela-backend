@@ -72,6 +72,10 @@ export class WebFallbackController {
     const player = isLive ? this.playerConfig(id, scheme) : null;
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     if (player) res.setHeader('Content-Security-Policy', this.playerCsp(player.firebase));
+    // Continue with Google opens Google's sign-in in a popup that reports back
+    // to this page. helmet's default (same-origin) cut that line, so the page
+    // saw the popup as closed and nobody could sign in with Google on the web.
+    if (player?.firebase) res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     res.send(renderPage(stream, id, scheme, player, this.openLinks(id, scheme, req)));
   }
 
