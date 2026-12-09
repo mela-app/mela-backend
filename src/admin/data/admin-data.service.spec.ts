@@ -43,6 +43,7 @@ describe('AdminDataService', () => {
     bannedPhrase: delegate(),
     appRelease: delegate(),
     appCrash: delegate(),
+    liveHealthSample: delegate(),
     $transaction: jest.fn(),
   };
   const tx = {

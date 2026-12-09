@@ -178,7 +178,8 @@ model User {
   featuredAsHost        FeaturedHost?               @relation("FeaturedHost")
   featuredHostsAdded    FeaturedHost[]              @relation("FeaturedHostAddedBy")
 
-  appCrashes AppCrash[]
+  appCrashes        AppCrash[]
+  liveHealthSamples LiveHealthSample[]
 
   @@map("users")
 }
@@ -393,6 +394,8 @@ model Stream {
   scheduledLive        ScheduledLive?
   // Private messages it was shared in (DirectMessage.streamId).
   sharedInMessages     DirectMessage[]
+  // How its video and sound got through, measured by the apps (LiveHealthSample).
+  healthSamples        LiveHealthSample[]
 
   @@index([status])
   @@index([hostId, startedAt])
@@ -1364,5 +1367,82 @@ model AppCrash {
   @@index([signature, occurredAt])
   @@index([occurredAt])
   @@map("app_crashes")
+}
+
+// Who measured a live's connection (LiveHealthSample).
+enum LiveHealthRole {
+  HOST
+  GUEST
+  VIEWER
+}
+
+// How a live's video and sound got through to one person over a few seconds,
+// measured by their app from WebRTC's own numbers - the console's Live health
+// page (docs/features/live-health.md). Kept 30 days.
+model LiveHealthSample {
+  id                String         @id @default(uuid(7)) @db.Uuid
+  streamId          String
+  // Null once their account is gone.
+  userId            String?
+  role              LiveHealthRole
+  // The end of the window, and how long it was.
+  at                DateTime
+  seconds           Int
+  platform          String?
+  appVersion        String?
+  deviceModel       String?
+  // wifi, cellular, ethernet, none, other.
+  network           String?
+  // LiveKit's own grade of the connection: excellent, good, poor, lost.
+  quality           String?
+  // udp or tcp; host, srflx or prflx (straight to the server) or relay (TURN).
+  protocol          String?
+  candidate         String?
+  // A round trip to the server.
+  rttMs             Int?
+  reconnects        Int            @default(0)
+  // Sending (a host, a guest): the camera's upload in all layers, the biggest
+  // layer's picture, how much of the window the phone held the video back
+  // for its upload or its processor, and what the server lost of it.
+  sendKbps          Int?
+  sendAudioKbps     Int?
+  sendWidth         Int?
+  sendHeight        Int?
+  sendFps           Float?
+  limitBandwidthPct Int?
+  limitCpuPct       Int?
+  sendLossPct       Float?
+  sendRttMs         Int?
+  availableOutKbps  Int?
+  encoder           String?
+  // Each simulcast layer: rid, width, height, fps, kbps.
+  sendLayers        Json?
+  // Receiving the host (a viewer, a guest): the picture that arrived, what
+  // got lost, freezes, and how long video waited in the buffer.
+  recvKbps          Int?
+  recvWidth         Int?
+  recvHeight        Int?
+  recvFps           Float?
+  recvLossPct       Float?
+  jitterMs          Int?
+  freezes           Int?
+  freezeMs          Int?
+  // The server held the video back (sound only) - the download couldn't carry it.
+  pausedMs          Int?
+  framesDropped     Int?
+  delayMs           Int?
+  decoder           String?
+  audioKbps         Int?
+  audioLossPct      Float?
+  // Sound the phone had to make up for what didn't arrive - heard as breaking up.
+  audioConcealedPct Float?
+  createdAt         DateTime       @default(now())
+
+  stream Stream @relation(fields: [streamId], references: [id], onDelete: Cascade)
+  user   User?  @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([streamId, at])
+  @@index([at])
+  @@map("live_health_samples")
 }
 
