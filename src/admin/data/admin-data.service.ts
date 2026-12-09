@@ -29,6 +29,7 @@ export const DATA_SET_KEYS = [
   'roomBans',
   'liveChatMutes',
   'recordingPermissions',
+  'liveHealth',
   'privateMessages',
   'notifications',
   'alerts',
@@ -428,6 +429,18 @@ export class AdminDataService {
         count: () => prisma.recordingPermission.count(),
         clear: async () =>
           removed(await prisma.recordingPermission.deleteMany({ where: { stream: NOT_RUNNING } })),
+      },
+      {
+        key: 'liveHealth',
+        group: 'lives',
+        label: 'Live connection health',
+        description:
+          "How lives' video and sound got through, as the apps measured it - the Live health page. Kept 30 days anyway.",
+        tables: ['live_health_samples'],
+        ageFilter: 'created',
+        count: () => prisma.liveHealthSample.count(),
+        clear: async (before) =>
+          removed(await prisma.liveHealthSample.deleteMany({ where: olderThan(before) })),
       },
       {
         key: 'privateMessages',

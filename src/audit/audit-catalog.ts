@@ -51,6 +51,7 @@ export const AUDIT_ACTIONS = {
   'crash.deleted': { category: 'ADMIN', label: 'Removed an app crash and its reports' },
   'crash.report_deleted': { category: 'ADMIN', label: 'Removed an app crash report' },
   'crash.exported': { category: 'ADMIN', label: 'Exported app crash reports' },
+  'live_health.exported': { category: 'ADMIN', label: 'Exported live connection health' },
   'data.cleared': { category: 'ADMIN', label: 'Removed stored data' },
   'data.reset': { category: 'ADMIN', label: 'Reset all data' },
 

@@ -34,6 +34,8 @@ import { AdminOverviewController } from './overview/admin-overview.controller';
 import { AdminOverviewService } from './overview/admin-overview.service';
 import { AdminCrashesController } from './crashes/admin-crashes.controller';
 import { AdminCrashesService } from './crashes/admin-crashes.service';
+import { AdminLiveHealthController } from './live-health/admin-live-health.controller';
+import { AdminLiveHealthService } from './live-health/admin-live-health.service';
 import { AdminReleasesController } from './releases/admin-releases.controller';
 import { AdminReleasesService } from './releases/admin-releases.service';
 import { AdminReportsController } from './reports/admin-reports.controller';
@@ -84,6 +86,7 @@ import { AdminAnalyticsService } from './analytics/admin-analytics.service';
     AdminChatController,
     AdminReleasesController,
     AdminCrashesController,
+    AdminLiveHealthController,
     AdminDataController,
     AdminReportsController,
     AdminHostingReasonsController,
@@ -104,6 +107,7 @@ import { AdminAnalyticsService } from './analytics/admin-analytics.service';
     AdminChatService,
     AdminReleasesService,
     AdminCrashesService,
+    AdminLiveHealthService,
     AdminDataService,
     AdminReportsService,
   ],
