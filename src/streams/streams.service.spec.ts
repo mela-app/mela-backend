@@ -2349,6 +2349,8 @@ describe('StreamsService', () => {
         where: { status: StreamStatus.LIVE, hostId: { in: ['host', 'viewer'] } },
       });
       expect(videoProvider.revokeToken).toHaveBeenCalledWith('stream_s1', 'viewer');
+      // Watching on the home preview's connection, carried on into the live.
+      expect(videoProvider.revokeToken).toHaveBeenCalledWith('stream_s1', 'preview-viewer');
       expect(events.emit).toHaveBeenCalledWith('live.access_revoked', {
         streamId: 's1',
         hostId: 'host',
@@ -2363,6 +2365,7 @@ describe('StreamsService', () => {
       await makeService().handleUserBlocked({ blockerId: 'viewer', blockedId: 'host' });
 
       expect(videoProvider.revokeToken).toHaveBeenCalledWith('stream_s1', 'viewer');
+      expect(videoProvider.revokeToken).toHaveBeenCalledWith('stream_s1', 'preview-viewer');
       expect(events.emit).toHaveBeenCalledWith(
         'live.access_revoked',
         expect.objectContaining({ userId: 'viewer', removedByHost: false }),

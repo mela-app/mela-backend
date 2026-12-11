@@ -1462,6 +1462,11 @@ model LiveHealthSample {
   sendWidth         Int?
   sendHeight        Int?
   sendFps           Float?
+  // Full pictures (key frames) the biggest layer sent, and how often the
+  // server asked for one on any layer - each viewer arriving asks; many
+  // leave less of the upload for detail (video-quality-plan.md item 4).
+  sendKeyFrames     Int?
+  sendPli           Int?
   limitBandwidthPct Int?
   limitCpuPct       Int?
   sendLossPct       Float?

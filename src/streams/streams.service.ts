@@ -110,6 +110,17 @@ export const DROPPED_GUEST_GRACE_MS = 75_000;
 // How far back the categories the viewer's people stream are counted (For You).
 const AFFINITY_WINDOW_DAYS = 60;
 
+/**
+ * The video identity of a home-screen preview (`preview()`). The app may go on
+ * watching on it: tapping the preview opens the live on the same connection,
+ * as does swiping to the next live, connected ahead (mela-admin-web
+ * docs/video-quality-plan.md item 4) - so taking a viewer out of the video
+ * takes this one out too.
+ */
+export function previewIdentity(userId: string): string {
+  return `preview-${userId}`;
+}
+
 /** Said when a live is for the host's followers or friends only. */
 const RESTRICTED: Record<Exclude<StreamVisibility, 'PUBLIC'>, string> = {
   FOLLOWERS: "This live is for the host's followers. Follow them to watch.",
@@ -664,8 +675,9 @@ export class StreamsService {
    * (docs/features/streams.md): the same checks as joining - blocked,
    * private, banned - but nothing else. No "joined" notices, no viewer
    * counted (that's the realtime room, which a preview never enters), no
-   * stage seat freed. The video goes to a separate identity, so tapping in
-   * afterwards isn't refused as the same person connecting twice.
+   * stage seat freed. The video goes to a separate identity, so it can
+   * carry on as the live once tapped (the app still joins, to be counted)
+   * without clashing with the viewer's own.
    */
   async preview(streamId: string, viewerId: string) {
     const stream = await this.getLiveOrThrow(streamId);
@@ -678,7 +690,7 @@ export class StreamsService {
     }
     const rtcToken = await this.videoProviders.get(stream.videoProvider).mintToken({
       channelName: stream.channelName,
-      userId: `preview-${viewerId}`,
+      userId: previewIdentity(viewerId),
       role: 'audience',
     });
     return {
@@ -1453,13 +1465,16 @@ export class StreamsService {
         const removedByHost = stream.hostId === blockerId;
         const userId = removedByHost ? blockedId : blockerId;
         await this.vacateGuestSeat(stream, userId, removedByHost, blockerId);
-        // A plain viewer has no seat, but still has the video.
-        await this.videoProviders
-          .get(stream.videoProvider)
-          .revokeToken(stream.channelName, userId)
-          .catch((error) =>
-            this.logger.warn(`Could not revoke token for ${userId} on ${stream.id}: ${error}`),
-          );
+        // A plain viewer has no seat, but still has the video - on their own
+        // identity, or on the preview's when the live opened from one.
+        const video = this.videoProviders.get(stream.videoProvider);
+        for (const identity of [userId, previewIdentity(userId)]) {
+          await video
+            .revokeToken(stream.channelName, identity)
+            .catch((error) =>
+              this.logger.warn(`Could not revoke token for ${identity} on ${stream.id}: ${error}`),
+            );
+        }
         this.events.emit(DomainEvents.LiveAccessRevoked, {
           streamId: stream.id,
           hostId: stream.hostId,
