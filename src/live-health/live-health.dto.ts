@@ -108,6 +108,14 @@ export class LiveHealthSampleDto {
   @Measure(240)
   sendFps?: number;
 
+  // Full pictures (key frames) the biggest layer sent, and the server's
+  // requests for them on all layers.
+  @Measure(10_000)
+  sendKeyFrames?: number;
+
+  @Measure(100_000)
+  sendPli?: number;
+
   @Measure(100)
   limitBandwidthPct?: number;
 

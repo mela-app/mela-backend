@@ -283,7 +283,14 @@ export class AdminUsersService {
     const sessions = await this.prisma.userSession.findMany({
       where: { userId },
       orderBy: { lastSeenAt: 'desc' },
-      select: { id: true, platform: true, createdAt: true, lastSeenAt: true },
+      select: {
+        id: true,
+        platform: true,
+        deviceName: true,
+        appVersion: true,
+        createdAt: true,
+        lastSeenAt: true,
+      },
     });
     return { items: sessions };
   }

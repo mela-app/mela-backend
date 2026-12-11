@@ -3,6 +3,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { ProfileSharing, ProfileVisibility, StreamStatus } from '@prisma/client';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { StorageProvider } from '../common/storage/storage-provider.interface';
+import { SellersService } from '../sellers/sellers.service';
 import { SocialService } from '../social/social.service';
 import { UsersService } from './users.service';
 
@@ -18,6 +19,7 @@ describe('UsersService', () => {
   };
   const storage = { createUploadUrl: jest.fn() };
   const events = { emit: jest.fn() };
+  const sellers = { profileBadge: jest.fn() };
 
   const service = () =>
     new UsersService(
@@ -25,6 +27,7 @@ describe('UsersService', () => {
       social as unknown as SocialService,
       storage as unknown as StorageProvider,
       events as unknown as EventEmitter2,
+      sellers as unknown as SellersService,
     );
 
   const profileRow = {
@@ -51,6 +54,9 @@ describe('UsersService', () => {
     social.isBlockedByViewer.mockResolvedValue(false);
     social.canFollow.mockResolvedValue(true);
     prisma.stream.findFirst.mockResolvedValue(null);
+    sellers.profileBadge.mockImplementation((_id: string, isSelf: boolean) =>
+      Promise.resolve({ seller: null, ...(isSelf ? { sellerStatus: null } : {}) }),
+    );
   });
 
   describe('findPublicProfile', () => {
@@ -76,8 +82,28 @@ describe('UsersService', () => {
         canViewProfile: true,
         canShare: true,
         canFollow: true,
+        seller: null,
         liveStreamId: null,
       });
+    });
+
+    it('shows the Seller badge, and only the owner where their application stands', async () => {
+      prisma.user.findUnique.mockResolvedValue(profileRow);
+      const shop = { shopName: 'Ana Shoes', city: 'Addis Ababa', category: 'SHOES' };
+      sellers.profileBadge.mockImplementation((_id: string, isSelf: boolean) =>
+        Promise.resolve({ seller: shop, ...(isSelf ? { sellerStatus: 'APPROVED' } : {}) }),
+      );
+
+      const other = await service().findPublicProfile('u1', 'viewer-1');
+      expect(other).toMatchObject({ seller: shop });
+      expect(other).not.toHaveProperty('sellerStatus');
+      expect(sellers.profileBadge).toHaveBeenCalledWith('u1', false);
+
+      await expect(service().findPublicProfile('u1', 'u1')).resolves.toMatchObject({
+        seller: shop,
+        sellerStatus: 'APPROVED',
+      });
+      expect(sellers.profileBadge).toHaveBeenCalledWith('u1', true);
     });
 
     it("says a staff account can't be followed", async () => {

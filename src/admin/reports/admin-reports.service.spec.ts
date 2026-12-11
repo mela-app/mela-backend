@@ -144,6 +144,7 @@ describe('AdminReportsService', () => {
       .mockResolvedValueOnce({
         status: ReportCaseStatus.OPEN,
         targetType: ReportTargetType.CHAT_MESSAGE,
+        targetId: 'm1',
         snapshot: { person: { username: 'ana' } },
         reports: [{ reporterId: 'ben-1' }, { reporterId: null }, { reporterId: 'cal-1' }],
       })
@@ -169,6 +170,7 @@ describe('AdminReportsService', () => {
       outcome: 'ACTIONED',
       actorId: 'admin-1',
       targetType: ReportTargetType.CHAT_MESSAGE,
+      targetId: 'm1',
       label: 'Chat message from @ana',
       reporterIds: ['ben-1', 'cal-1'],
       note: 'Deleted it',

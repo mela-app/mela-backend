@@ -7,7 +7,14 @@ import {
 } from '@nestjs/common';
 import { ActivityRecordedPayload, DomainEvents } from '../common/events/domain-events';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { Prisma, ReportCaseStatus, ReportReason, ReportTargetType } from '@prisma/client';
+import {
+  Prisma,
+  ProductStatus,
+  ReportCaseStatus,
+  ReportReason,
+  ReportTargetType,
+  SellerStatus,
+} from '@prisma/client';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { RateLimit, RateLimitService } from '../common/rate-limit/rate-limit.service';
 import { SocialService } from '../social/social.service';
@@ -31,7 +38,7 @@ interface ReportedThing {
 }
 
 /**
- * Reporting a live, a chat message, an account or a private message
+ * Reporting a live, a chat message, an account, a private message or a product
  * (docs/features/moderation.md) - what app stores require of apps where
  * people share things. Each report joins the open case about the same
  * thing, if there is one, so staff decide on it once; what it showed is
@@ -43,6 +50,7 @@ const REPORTED_AS: Record<ReportTargetType, string> = {
   CHAT_MESSAGE: 'MESSAGE',
   USER: 'USER',
   DIRECT_MESSAGE: 'MESSAGE',
+  PRODUCT: 'PRODUCT',
 };
 
 @Injectable()
@@ -212,6 +220,44 @@ export class ReportsService {
             text: message.text,
             sentAt: message.createdAt.toISOString(),
             person: message.sender,
+          },
+        };
+      }
+      case ReportTargetType.PRODUCT: {
+        const product = await this.prisma.product.findUnique({
+          where: { id },
+          select: {
+            title: true,
+            caption: true,
+            description: true,
+            priceMinor: true,
+            currency: true,
+            status: true,
+            hiddenAt: true,
+            photos: { orderBy: { position: 'asc' }, select: { url: true } },
+            seller: { select: { shopName: true, status: true, user: PERSON } },
+          },
+        });
+        // What buyers can't see can't be reported (its seller is told why it's gone).
+        const gone =
+          !product ||
+          product.status === ProductStatus.DELETED ||
+          product.status === ProductStatus.REMOVED ||
+          product.hiddenAt !== null ||
+          product.seller.status !== SellerStatus.APPROVED;
+        if (gone) throw new NotFoundException('That product is no longer available');
+        return {
+          reportedUserId: product.seller.user.id,
+          streamId: null,
+          snapshot: {
+            title: product.title,
+            caption: product.caption,
+            description: product.description,
+            priceMinor: product.priceMinor,
+            currency: product.currency,
+            photos: product.photos.map((photo) => photo.url),
+            shopName: product.seller.shopName,
+            person: product.seller.user,
           },
         };
       }

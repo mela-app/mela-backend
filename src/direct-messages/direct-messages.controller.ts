@@ -59,7 +59,7 @@ export class DirectMessagesController {
     @Param('userId', ParseUUIDPipe) userId: string,
     @Body() dto: SendDirectMessageDto,
   ) {
-    return this.messages.send(user.id, userId, dto.text, dto.clientId, dto.imageKey);
+    return this.messages.send(user.id, userId, dto.text, dto.clientId, dto.imageKey, dto.productId);
   }
 
   // A photo goes straight to storage; the message then names it by `imageKey`.

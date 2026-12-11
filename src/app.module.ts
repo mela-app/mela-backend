@@ -28,11 +28,14 @@ import { AdminModule } from './admin/admin.module';
 import { DirectMessagesModule } from './direct-messages/direct-messages.module';
 import { AppCrashesModule } from './app-crashes/app-crashes.module';
 import { LiveHealthModule } from './live-health/live-health.module';
+import { SellersModule } from './sellers/sellers.module';
+import { ProductsModule } from './products/products.module';
 import { AppReleasesModule } from './app-releases/app-releases.module';
 import { HostingRestrictionsModule } from './hosting-restrictions/hosting-restrictions.module';
 import { VideoControlModule } from './video-control/video-control.module';
 import { LegalModule } from './legal/legal.module';
 import { LiveBoardModule } from './live-board/live-board.module';
+import { ShowcaseModule } from './showcase/showcase.module';
 import { ActivityModule } from './activity/activity.module';
 import { CampaignsModule } from './campaigns/campaigns.module';
 import { ReportsModule } from './reports/reports.module';
@@ -78,11 +81,14 @@ import { HealthController } from './health.controller';
     AppReleasesModule,
     AppCrashesModule,
     LiveHealthModule,
+    SellersModule,
+    ProductsModule,
     ReportsModule,
     LegalModule,
     HostingRestrictionsModule,
     VideoControlModule,
     LiveBoardModule,
+    ShowcaseModule,
     ActivityModule,
     CampaignsModule,
   ],

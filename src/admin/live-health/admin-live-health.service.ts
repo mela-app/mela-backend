@@ -16,9 +16,10 @@ import {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 // The LiveKit server's bandwidth, for "how close lives came to the limit": what
-// Mela's server rents today. Fixed in code, not an .env setting - change it here
-// when the server moves (e.g. 10000 for a 10 Gbps port).
-const SERVER_MBPS = 50;
+// Mela's server rents today - 1 Gbps since 2026-12-10, its own server in
+// Amsterdam (50 Mbps before, on the shared VPS). Fixed in code, not an .env
+// setting - change it here when the server moves (e.g. 10000 for a 10 Gbps port).
+const SERVER_MBPS = 1000;
 // A long live with a big audience: enough readings to see it, without loading a month.
 const MAX_READINGS = 40_000;
 // An export: the latest lives, each in full.
@@ -55,6 +56,8 @@ const READING_SELECT = {
   sendKbps: true,
   sendHeight: true,
   sendFps: true,
+  sendKeyFrames: true,
+  sendPli: true,
   limitBandwidthPct: true,
   limitCpuPct: true,
   sendLossPct: true,

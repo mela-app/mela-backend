@@ -23,6 +23,8 @@ function reading(
     sendKbps: null,
     sendHeight: null,
     sendFps: null,
+    sendKeyFrames: null,
+    sendPli: null,
     limitBandwidthPct: null,
     limitCpuPct: null,
     sendLossPct: null,
@@ -175,6 +177,41 @@ describe('buildHealthReport', () => {
     expect(report.findings.map((f) => f.title)).toContain("The host's app didn't report");
     const lonely = buildHealthReport([host(0), host(1)], 50);
     expect(lonely.findings.map((f) => f.title)).toContain('No viewer reported');
+  });
+
+  it("too many full pictures from the host's phone are called out, with how often it was asked", () => {
+    // Each 10-second reading: 4 full pictures on the big layer (24 a minute), asked 6 times.
+    const busy = buildHealthReport(
+      minutes(3).flatMap((m) => [
+        host(m, { sendKeyFrames: 4, sendPli: 6 }),
+        host(m, { sendKeyFrames: 4, sendPli: 6 }),
+        host(m, { sendKeyFrames: 4, sendPli: 6 }),
+        host(m, { sendKeyFrames: 4, sendPli: 6 }),
+        host(m, { sendKeyFrames: 4, sendPli: 6 }),
+        host(m, { sendKeyFrames: 4, sendPli: 6 }),
+        ...viewers(m),
+      ]),
+      50,
+    );
+    const hostPerson = busy.people.find((p) => p.role === LiveHealthRole.HOST);
+    expect(hostPerson).toMatchObject({ keyFramesPerMinute: 24, pliPerMinute: 36 });
+    const finding = busy.findings.find((f) => f.title.includes('full pictures'));
+    expect(finding).toMatchObject({
+      level: 'warn',
+      title: "The host's phone sent 24 full pictures a minute",
+    });
+    expect(finding?.detail).toContain('asked 36 times a minute');
+    expect(finding?.detail).toContain('pli_throttle');
+
+    // Older apps don't count them: no rate, and nothing said.
+    const older = buildHealthReport(
+      minutes(3).flatMap((m) => [host(m), ...viewers(m)]),
+      50,
+    );
+    expect(older.people[0]).toMatchObject({ keyFramesPerMinute: null, pliPerMinute: null });
+    expect(older.findings.map((f) => f.title)).not.toContainEqual(
+      expect.stringContaining('full pictures'),
+    );
   });
 
   it('time on sound only and sound breaking up count against viewers', () => {

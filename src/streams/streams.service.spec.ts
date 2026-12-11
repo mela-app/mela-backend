@@ -969,6 +969,42 @@ describe('StreamsService', () => {
       );
     });
 
+    it('marks lives whose host sells, without sending their seller profile', async () => {
+      prisma.stream.findMany.mockResolvedValue([
+        { ...live('shop', 1), host: { id: 'host-shop', sellerProfile: { status: 'APPROVED' } } },
+        { ...live('paused-shop', 2), host: { id: 'host-p', sellerProfile: { status: 'PAUSED' } } },
+        live('plain', 3),
+      ]);
+      const service = makeService();
+
+      const result = await service.listLive({ page: 1, limit: 20 });
+
+      expect(result.items.map((item) => [item.id, item.isSeller])).toEqual([
+        ['shop', true],
+        ['paused-shop', false],
+        ['plain', false],
+      ]);
+      expect(result.items[0].host).toEqual({ id: 'host-shop' });
+    });
+
+    it("says who is live that the viewer may watch - for marking sellers' products", async () => {
+      prisma.stream.findMany.mockResolvedValue([
+        live('open', 1),
+        { ...live('friends', 2), visibility: StreamVisibility.FRIENDS },
+      ]);
+      social.blockedEitherWayUserIds.mockResolvedValueOnce(['blocked-1']);
+      const service = makeService();
+
+      const hosts = await service.liveHostIds('viewer-1');
+
+      expect([...hosts]).toEqual([['host-open', 'open']]);
+      expect(prisma.stream.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { status: StreamStatus.LIVE, hostId: { notIn: ['blocked-1'] } },
+        }),
+      );
+    });
+
     it('pages through the ranked list', async () => {
       prisma.stream.findMany.mockResolvedValue([live('a', 1), live('b', 2), live('c', 3)]);
       presence.viewerCounts.mockResolvedValue(new Map([['c', 5]]));
@@ -2313,6 +2349,8 @@ describe('StreamsService', () => {
         where: { status: StreamStatus.LIVE, hostId: { in: ['host', 'viewer'] } },
       });
       expect(videoProvider.revokeToken).toHaveBeenCalledWith('stream_s1', 'viewer');
+      // Watching on the home preview's connection, carried on into the live.
+      expect(videoProvider.revokeToken).toHaveBeenCalledWith('stream_s1', 'preview-viewer');
       expect(events.emit).toHaveBeenCalledWith('live.access_revoked', {
         streamId: 's1',
         hostId: 'host',
@@ -2327,6 +2365,7 @@ describe('StreamsService', () => {
       await makeService().handleUserBlocked({ blockerId: 'viewer', blockedId: 'host' });
 
       expect(videoProvider.revokeToken).toHaveBeenCalledWith('stream_s1', 'viewer');
+      expect(videoProvider.revokeToken).toHaveBeenCalledWith('stream_s1', 'preview-viewer');
       expect(events.emit).toHaveBeenCalledWith(
         'live.access_revoked',
         expect.objectContaining({ userId: 'viewer', removedByHost: false }),

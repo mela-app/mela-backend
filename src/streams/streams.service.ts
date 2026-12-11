@@ -14,6 +14,7 @@ import {
   ModeratorCapability,
   Prisma,
   RoomBanScope,
+  SellerStatus,
   Stream,
   StreamEndReason,
   StreamGuestStatus,
@@ -59,6 +60,7 @@ import { WatchTicketService } from '../auth/watch-ticket.service';
 import { chatPreviewText } from '../chat/chat-images';
 import { CreateStreamDto } from './dto/create-stream.dto';
 import { ListStreamsQueryDto } from './dto/list-streams.dto';
+import { SHOWCASE_COLUMNS } from '../showcase/showcase-view';
 
 // Who someone is in a live: the host, a viewer, a guest.
 const PARTICIPANT_SELECT = {
@@ -79,7 +81,8 @@ const STREAM_LIST_SELECT = {
   endedAt: true,
   thumbnailUrl: true,
   visibility: true,
-  host: HOST_PUBLIC_SELECT,
+  // Whether the host sells, for the 🛍 mark on their live (docs/features/shop.md).
+  host: { select: { ...PARTICIPANT_SELECT, sellerProfile: { select: { status: true } } } },
 } as const;
 
 const STREAM_DETAIL_SELECT = {
@@ -106,6 +109,17 @@ const MAX_RANKED_LIVES = 500;
 export const DROPPED_GUEST_GRACE_MS = 75_000;
 // How far back the categories the viewer's people stream are counted (For You).
 const AFFINITY_WINDOW_DAYS = 60;
+
+/**
+ * The video identity of a home-screen preview (`preview()`). The app may go on
+ * watching on it: tapping the preview opens the live on the same connection,
+ * as does swiping to the next live, connected ahead (mela-admin-web
+ * docs/video-quality-plan.md item 4) - so taking a viewer out of the video
+ * takes this one out too.
+ */
+export function previewIdentity(userId: string): string {
+  return `preview-${userId}`;
+}
 
 /** Said when a live is for the host's followers or friends only. */
 const RESTRICTED: Record<Exclude<StreamVisibility, 'PUBLIC'>, string> = {
@@ -311,12 +325,14 @@ export class StreamsService {
     ]);
     const now = new Date();
     const ranked = lives
-      .map((live) => {
+      .map(({ host: { sellerProfile, ...host }, ...live }) => {
         const item = {
           ...live,
+          host,
+          isSeller: sellerProfile?.status === SellerStatus.APPROVED,
           viewerCount: counts.get(live.id) ?? 0,
           paused: paused.has(live.id),
-          featured: featured.has(live.host.id),
+          featured: featured.has(host.id),
         };
         const score = liveScore(
           {
@@ -324,14 +340,14 @@ export class StreamsService {
             likeCount: likes.get(live.id) ?? 0,
             startedAt: live.startedAt,
             paused: item.paused,
-            followsHost: ties?.following.has(live.host.id) ?? false,
-            friendOfHost: ties?.friends.has(live.host.id) ?? false,
+            followsHost: ties?.following.has(host.id) ?? false,
+            friendOfHost: ties?.friends.has(host.id) ?? false,
             categoryAffinity: live.category ? (affinity.get(live.category.toLowerCase()) ?? 0) : 0,
           },
           now,
         );
         // A featured host first, in the team's order - unless paused.
-        const pinned = item.featured && !item.paused ? featured.get(live.host.id)! : null;
+        const pinned = item.featured && !item.paused ? featured.get(host.id)! : null;
         return { item, score, pinned };
       })
       .sort(
@@ -349,6 +365,37 @@ export class StreamsService {
       page: query.page,
       limit: query.limit,
     };
+  }
+
+  /**
+   * Who is live right now that this viewer may watch: host id → live id. The
+   * same rules as the live list (visibility, blocks either way), for marking
+   * products whose seller is live (docs/features/shop.md, phase 3).
+   */
+  async liveHostIds(requesterId?: string): Promise<Map<string, string>> {
+    const [ties, blocked, staff] = await Promise.all([
+      requesterId ? this.viewerTies(requesterId) : null,
+      requesterId ? this.social.blockedEitherWayUserIds(requesterId) : [],
+      this.isStaffWatcher(requesterId),
+    ]);
+    const blockedHostIds = staff ? [] : blocked;
+    const found = await this.prisma.stream.findMany({
+      where: {
+        status: StreamStatus.LIVE,
+        ...(blockedHostIds.length > 0 && { hostId: { notIn: blockedHostIds } }),
+      },
+      select: { id: true, visibility: true, startedAt: true, host: { select: { id: true } } },
+      orderBy: { startedAt: 'desc' },
+      take: MAX_RANKED_LIVES,
+    });
+    const hosts = new Map<string, string>();
+    for (const live of found) {
+      if (hosts.has(live.host.id)) continue;
+      if (staff || canWatchLive(live.visibility, relationTo(live.host.id, requesterId, ties))) {
+        hosts.set(live.host.id, live.id);
+      }
+    }
+    return hosts;
   }
 
   /** Featured hosts and their place, top first; an empty list when it can't be read. */
@@ -542,6 +589,7 @@ export class StreamsService {
         boardText: true,
         boardX: true,
         boardY: true,
+        ...SHOWCASE_COLUMNS,
       },
     });
   }
@@ -627,8 +675,9 @@ export class StreamsService {
    * (docs/features/streams.md): the same checks as joining - blocked,
    * private, banned - but nothing else. No "joined" notices, no viewer
    * counted (that's the realtime room, which a preview never enters), no
-   * stage seat freed. The video goes to a separate identity, so tapping in
-   * afterwards isn't refused as the same person connecting twice.
+   * stage seat freed. The video goes to a separate identity, so it can
+   * carry on as the live once tapped (the app still joins, to be counted)
+   * without clashing with the viewer's own.
    */
   async preview(streamId: string, viewerId: string) {
     const stream = await this.getLiveOrThrow(streamId);
@@ -641,7 +690,7 @@ export class StreamsService {
     }
     const rtcToken = await this.videoProviders.get(stream.videoProvider).mintToken({
       channelName: stream.channelName,
-      userId: `preview-${viewerId}`,
+      userId: previewIdentity(viewerId),
       role: 'audience',
     });
     return {
@@ -1416,13 +1465,16 @@ export class StreamsService {
         const removedByHost = stream.hostId === blockerId;
         const userId = removedByHost ? blockedId : blockerId;
         await this.vacateGuestSeat(stream, userId, removedByHost, blockerId);
-        // A plain viewer has no seat, but still has the video.
-        await this.videoProviders
-          .get(stream.videoProvider)
-          .revokeToken(stream.channelName, userId)
-          .catch((error) =>
-            this.logger.warn(`Could not revoke token for ${userId} on ${stream.id}: ${error}`),
-          );
+        // A plain viewer has no seat, but still has the video - on their own
+        // identity, or on the preview's when the live opened from one.
+        const video = this.videoProviders.get(stream.videoProvider);
+        for (const identity of [userId, previewIdentity(userId)]) {
+          await video
+            .revokeToken(stream.channelName, identity)
+            .catch((error) =>
+              this.logger.warn(`Could not revoke token for ${identity} on ${stream.id}: ${error}`),
+            );
+        }
         this.events.emit(DomainEvents.LiveAccessRevoked, {
           streamId: stream.id,
           hostId: stream.hostId,

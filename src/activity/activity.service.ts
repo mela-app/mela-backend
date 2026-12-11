@@ -14,7 +14,11 @@ export interface AppClient {
   platform?: SessionPlatform;
   version?: string;
   build?: number;
+  // The phone as the app names it ("Samsung SM-A515F", "iPhone 14").
+  device?: string;
 }
+
+const DEVICE_NAME_MAX = 60;
 
 /** UTC midnight of [now]'s day. */
 export function utcDay(now: Date): Date {
@@ -30,12 +34,19 @@ export function appClientOf(headers: Record<string, unknown>): AppClient {
   const platform = header('x-mela-platform')?.toUpperCase();
   const version = header('x-mela-app-version');
   const build = Number(header('x-mela-app-build'));
+  // Shown back to the person only; printable text, kept short.
+  const device = header('x-mela-device')
+    ?.replace(/[^\p{L}\p{N}\p{P}\p{Zs}]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, DEVICE_NAME_MAX);
   return {
     ...(platform === SessionPlatform.ANDROID || platform === SessionPlatform.IOS
       ? { platform: platform as SessionPlatform }
       : {}),
     ...(version && VERSION.test(version) ? { version } : {}),
     ...(Number.isInteger(build) && build > 0 && build < 1_000_000 ? { build } : {}),
+    ...(device ? { device } : {}),
   };
 }
 
@@ -100,6 +111,7 @@ export class ActivityService {
                 appVersion: app.version,
                 appBuild: app.build ?? null,
                 ...(app.platform ? { platform: app.platform } : {}),
+                ...(app.device ? { deviceName: app.device } : {}),
               },
             })
           : null,

@@ -13,7 +13,11 @@ import { PrismaService } from '../common/prisma/prisma.service';
 import { RateLimitService } from '../common/rate-limit/rate-limit.service';
 import { StorageProvider } from '../common/storage/storage-provider.interface';
 import { SocialService } from '../social/social.service';
-import { DIRECT_MESSAGE_RATE_LIMIT, DirectMessagesService } from './direct-messages.service';
+import {
+  DIRECT_MESSAGE_RATE_LIMIT,
+  DIRECT_MESSAGE_SHOP_RATE_LIMIT,
+  DirectMessagesService,
+} from './direct-messages.service';
 
 // Ana's id sorts first, so a conversation between them is stored as (Ana, Ben).
 const ANA = '1a1a1a1a-0000-4000-8000-000000000001';
@@ -38,6 +42,8 @@ const message = (id: string, senderId: string, recipientId: string, text = 'hell
   imageUrl: null as string | null,
   streamId: null as string | null,
   stream: null,
+  productId: null,
+  product: null,
   clientId: null,
   createdAt: new Date('2026-10-01T09:00:00Z'),
   readAt: null,
@@ -61,9 +67,15 @@ describe('DirectMessagesService', () => {
       delete: jest.fn(),
     },
     follow: { findMany: jest.fn() },
+    sellerProfile: { findMany: jest.fn() },
+    product: { findFirst: jest.fn() },
     $transaction: jest.fn(),
   };
-  const social = { isFriend: jest.fn(), isBlockedByViewer: jest.fn() };
+  const social = {
+    isFriend: jest.fn(),
+    isBlockedByViewer: jest.fn(),
+    isBlockedEitherWay: jest.fn(),
+  };
   const bannedPhrases = { match: jest.fn(), mask: jest.fn() };
   const rateLimit = { take: jest.fn() };
   const events = { emit: jest.fn() };
@@ -105,16 +117,22 @@ describe('DirectMessagesService', () => {
           clientId?: string;
           imageUrl?: string;
           streamId?: string;
+          productId?: string;
         };
       }) =>
         Promise.resolve({
           ...message('m1', data.senderId, data.recipientId, data.text),
           imageUrl: data.imageUrl ?? null,
           streamId: data.streamId ?? null,
+          productId: data.productId ?? null,
           clientId: data.clientId ?? null,
         }),
     );
     prisma.directMessage.count.mockResolvedValue(3);
+    prisma.sellerProfile.findMany.mockResolvedValue([]);
+    prisma.directMessage.groupBy.mockResolvedValue([]);
+    prisma.product.findFirst.mockResolvedValue({ id: 'p1' });
+    social.isBlockedEitherWay.mockResolvedValue(false);
     social.isFriend.mockResolvedValue(true);
     social.isBlockedByViewer.mockResolvedValue(false);
     bannedPhrases.match.mockResolvedValue([]);
@@ -182,6 +200,85 @@ describe('DirectMessagesService', () => {
       expect(social.isFriend).toHaveBeenCalledWith(BEN, ANA);
       expect(prisma.directMessage.create).not.toHaveBeenCalled();
       expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    describe('shops (docs/features/shop.md)', () => {
+      beforeEach(() => social.isFriend.mockResolvedValue(false));
+
+      it('anyone may message a seller, at a shop pace on top of the usual one', async () => {
+        prisma.sellerProfile.findMany.mockResolvedValue([{ userId: ANA }]);
+
+        await service().send(BEN, ANA, 'Is it still available?');
+
+        expect(prisma.directMessage.create).toHaveBeenCalled();
+        expect(rateLimit.take).toHaveBeenCalledWith(
+          `ratelimit:dm-shop:${BEN}`,
+          DIRECT_MESSAGE_SHOP_RATE_LIMIT,
+        );
+      });
+
+      it('a seller may reply to whoever wrote to them, not start with strangers', async () => {
+        prisma.sellerProfile.findMany.mockResolvedValue([{ userId: ANA }]);
+        prisma.directMessage.groupBy.mockResolvedValueOnce([]);
+        expect(await refusal(service().send(ANA, BEN, 'Hi!'))).toEqual({
+          status: 403,
+          code: 'NOT_FRIENDS',
+        });
+
+        prisma.directMessage.groupBy.mockResolvedValueOnce([{ senderId: BEN }]);
+        await service().send(ANA, BEN, 'Yes, still here');
+        expect(prisma.directMessage.create).toHaveBeenCalledTimes(1);
+      });
+
+      it('a paused seller, or anyone blocked either way, is back to friends only', async () => {
+        // No one selling: the query asks for approved sellers with active accounts.
+        expect(await refusal(service().send(BEN, ANA, 'hello'))).toMatchObject({ status: 403 });
+        expect(prisma.sellerProfile.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: expect.objectContaining({ status: 'APPROVED', user: { status: 'ACTIVE' } }),
+          }),
+        );
+
+        prisma.sellerProfile.findMany.mockResolvedValue([{ userId: ANA }]);
+        social.isBlockedEitherWay.mockResolvedValue(true);
+        expect(await refusal(service().send(BEN, ANA, 'hello'))).toMatchObject({ status: 403 });
+        expect(prisma.directMessage.create).not.toHaveBeenCalled();
+      });
+
+      it('too many messages to shops wait, the usual pace aside', async () => {
+        prisma.sellerProfile.findMany.mockResolvedValue([{ userId: ANA }]);
+        rateLimit.take.mockImplementation(async (key: string) =>
+          key.includes('dm-shop') ? 5000 : 0,
+        );
+        expect(await refusal(service().send(BEN, ANA, 'hello'))).toEqual({
+          status: 429,
+          code: 'RATE_LIMITED',
+        });
+      });
+    });
+
+    describe('about a product', () => {
+      it("carries one of the two people's products, as a card", async () => {
+        await service().send(BEN, ANA, 'Is this still available?', undefined, undefined, 'p1');
+
+        expect(prisma.product.findFirst).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: expect.objectContaining({ id: 'p1', sellerId: { in: [BEN, ANA] } }),
+          }),
+        );
+        expect(prisma.directMessage.create).toHaveBeenCalledWith(
+          expect.objectContaining({ data: expect.objectContaining({ productId: 'p1' }) }),
+        );
+      });
+
+      it("one that is gone, hidden, or someone else's is refused", async () => {
+        prisma.product.findFirst.mockResolvedValue(null);
+        expect(await refusal(service().send(BEN, ANA, 'hi', undefined, undefined, 'p1'))).toEqual({
+          status: 400,
+          code: 'PRODUCT_NOT_AVAILABLE',
+        });
+        expect(prisma.directMessage.create).not.toHaveBeenCalled();
+      });
     });
 
     it('refuses messaging yourself, and someone who does not exist', async () => {
@@ -364,6 +461,18 @@ describe('DirectMessagesService', () => {
         ],
       });
       expect(query.orderBy).toEqual([{ lastMessageAt: 'desc' }, { id: 'desc' }]);
+    });
+
+    it('a seller in the inbox can be written to, friends or not', async () => {
+      prisma.conversation.findMany.mockResolvedValue([
+        { id: 'conversation-2', userA: ana, userB: cal, messages: [message('m9', ANA, CAL)] },
+      ]);
+      prisma.follow.findMany.mockResolvedValue([]);
+      prisma.sellerProfile.findMany.mockResolvedValue([{ userId: CAL }]);
+
+      const page = await service().listConversations(ANA);
+
+      expect(page.items[0].canMessage).toBe(true);
     });
 
     it('pages by conversation', async () => {

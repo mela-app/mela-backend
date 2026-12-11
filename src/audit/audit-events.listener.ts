@@ -43,6 +43,18 @@ import {
   HostingRestrictedPayload,
   HostingRestrictionChangedPayload,
   HostingRestrictionLiftedPayload,
+  SellerAppliedPayload,
+  SellerDecidedPayload,
+  SellerCloseRequestedPayload,
+  SellerCloseWithdrawnPayload,
+  SellerCloseDeclinedPayload,
+  SellerLimitChangedPayload,
+  ProductChangedPayload,
+  ProductModeratedPayload,
+  ProductWantedPayload,
+  ProductContactedPayload,
+  ShowcaseChangedPayload,
+  SellerUpdatedPayload,
   ModeratorGrantedPayload,
   ModeratorRevokedPayload,
   ModeratorUpdatedPayload,
@@ -68,6 +80,7 @@ import {
   UserRoleChangedPayload,
   UserAdminPermissionsChangedPayload,
   UserSessionsRevokedPayload,
+  UserDevicesRemovedPayload,
   UserNoteChangedPayload,
   CampaignChangedPayload,
   AnnouncementChangedPayload,
@@ -118,6 +131,15 @@ export class AuditEventsListener {
   @OnEvent(DomainEvents.UserLoggedOut)
   onLoggedOut(payload: UserLoggedOutPayload) {
     return this.track(async () => ({ action: 'auth.signed_out', actorId: payload.userId }));
+  }
+
+  @OnEvent(DomainEvents.UserDevicesRemoved)
+  onDevicesRemoved(payload: UserDevicesRemovedPayload) {
+    return this.track(async () => ({
+      action: 'auth.devices_removed',
+      actorId: payload.userId,
+      metadata: { count: payload.sessionIds.length, everywhereElse: payload.everywhereElse },
+    }));
   }
 
   @OnEvent(DomainEvents.AdminSignedIn)
@@ -854,6 +876,164 @@ export class AuditEventsListener {
       actorId: payload.actorId,
       target: { type: 'HOSTING_REASON', id: payload.reasonId, label: payload.title },
       ...changesEntry(payload.changes),
+    }));
+  }
+
+  // Live shopping: on the seller's account (docs/features/shop.md).
+  @OnEvent(DomainEvents.SellerApplied)
+  onSellerApplied(payload: SellerAppliedPayload) {
+    return this.track(async () => ({
+      action: 'seller.applied',
+      actorId: payload.userId,
+      target: await this.userTarget(payload.userId),
+      metadata: { shopName: payload.shopName, reapplied: payload.reapplied },
+    }));
+  }
+
+  @OnEvent(DomainEvents.SellerUpdated)
+  onSellerUpdated(payload: SellerUpdatedPayload) {
+    return this.track(async () => ({
+      action: 'seller.updated',
+      actorId: payload.userId,
+      target: await this.userTarget(payload.userId),
+      metadata: { fields: payload.fields },
+      ...changesEntry(payload.changes),
+    }));
+  }
+
+  @OnEvent(DomainEvents.SellerCloseRequested)
+  onSellerCloseRequested(payload: SellerCloseRequestedPayload) {
+    return this.track(async () => ({
+      action: 'seller.close_requested',
+      actorId: payload.userId,
+      target: await this.userTarget(payload.userId),
+      reason: payload.reason,
+      metadata: { shopName: payload.shopName },
+    }));
+  }
+
+  @OnEvent(DomainEvents.SellerCloseWithdrawn)
+  onSellerCloseWithdrawn(payload: SellerCloseWithdrawnPayload) {
+    return this.track(async () => ({
+      action: 'seller.close_withdrawn',
+      actorId: payload.userId,
+      target: await this.userTarget(payload.userId),
+      metadata: { shopName: payload.shopName },
+    }));
+  }
+
+  @OnEvent(DomainEvents.SellerCloseDeclined)
+  onSellerCloseDeclined(payload: SellerCloseDeclinedPayload) {
+    return this.track(async () => ({
+      action: 'seller.close_declined',
+      actorId: payload.actorId,
+      target: await this.userTarget(payload.userId),
+      reason: payload.reason,
+      metadata: { shopName: payload.shopName },
+    }));
+  }
+
+  @OnEvent(DomainEvents.SellerDecided)
+  onSellerDecided(payload: SellerDecidedPayload) {
+    const action = (
+      {
+        approve: 'seller.approved',
+        reject: 'seller.rejected',
+        pause: 'seller.paused',
+        resume: 'seller.resumed',
+        revoke: 'seller.revoked',
+        close: 'seller.closed',
+      } as const
+    )[payload.decision];
+    return this.track(async () => ({
+      action,
+      actorId: payload.actorId,
+      target: await this.userTarget(payload.userId),
+      reason: payload.reason,
+      metadata: { shopName: payload.shopName },
+    }));
+  }
+
+  @OnEvent(DomainEvents.SellerLimitChanged)
+  onSellerLimitChanged(payload: SellerLimitChangedPayload) {
+    return this.track(async () => ({
+      action: 'seller.limit_changed',
+      actorId: payload.actorId,
+      target: await this.userTarget(payload.userId),
+      ...changesEntry(payload.changes),
+    }));
+  }
+
+  @OnEvent(DomainEvents.ProductChanged)
+  onProductChanged(payload: ProductChangedPayload) {
+    const action = (
+      {
+        created: 'product.created',
+        updated: 'product.updated',
+        deleted: 'product.deleted',
+        sold_out: 'product.sold_out',
+        back_in_stock: 'product.back_in_stock',
+      } as const
+    )[payload.change];
+    return this.track(async () => ({
+      action,
+      actorId: payload.sellerId,
+      target: { type: 'PRODUCT', id: payload.productId, label: payload.title },
+      metadata: { sellerId: payload.sellerId, ...(payload.fields && { fields: payload.fields }) },
+      ...changesEntry(payload.changes),
+    }));
+  }
+
+  @OnEvent(DomainEvents.ProductModerated)
+  onProductModerated(payload: ProductModeratedPayload) {
+    const action = (
+      { hide: 'product.hidden', unhide: 'product.unhidden', remove: 'product.removed' } as const
+    )[payload.action];
+    return this.track(async () => ({
+      action,
+      actorId: payload.actorId,
+      target: { type: 'PRODUCT', id: payload.productId, label: payload.title },
+      reason: payload.reason,
+      metadata: { sellerId: payload.sellerId },
+    }));
+  }
+
+  // A product went up in a live or came down; swipes, moves and resizes aren't recorded.
+  @OnEvent(DomainEvents.ShowcaseChanged)
+  onShowcaseChanged(payload: ShowcaseChangedPayload) {
+    const { action, product } = payload;
+    if (!action || !product) return;
+    return this.track(async () => ({
+      action: action === 'shown' ? 'product.shown' : 'product.unshown',
+      actorId: payload.actorId,
+      hostId: payload.hostId,
+      target: { type: 'PRODUCT', id: product.id, label: product.title || null },
+      streamId: payload.streamId,
+      metadata: { sellerId: payload.hostId, ...(payload.reason && { reason: payload.reason }) },
+    }));
+  }
+
+  @OnEvent(DomainEvents.ProductWanted)
+  onProductWanted(payload: ProductWantedPayload) {
+    return this.track(async () => ({
+      action: 'product.wanted',
+      actorId: payload.userId,
+      hostId: payload.sellerId,
+      target: { type: 'PRODUCT', id: payload.productId, label: payload.title },
+      streamId: payload.streamId,
+      metadata: { sellerId: payload.sellerId },
+    }));
+  }
+
+  // How, not what was said or the number: the log is read more widely.
+  @OnEvent(DomainEvents.ProductContacted)
+  onProductContacted(payload: ProductContactedPayload) {
+    return this.track(async () => ({
+      action: 'product.contacted',
+      actorId: payload.buyerId,
+      ...(payload.streamId && { hostId: payload.sellerId, streamId: payload.streamId }),
+      target: { type: 'PRODUCT', id: payload.productId, label: payload.title },
+      metadata: { sellerId: payload.sellerId, channel: payload.channel },
     }));
   }
 

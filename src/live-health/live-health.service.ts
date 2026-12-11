@@ -64,6 +64,8 @@ export class LiveHealthService {
       sendWidth: int(sample.sendWidth),
       sendHeight: int(sample.sendHeight),
       sendFps: sample.sendFps ?? null,
+      sendKeyFrames: int(sample.sendKeyFrames),
+      sendPli: int(sample.sendPli),
       limitBandwidthPct: int(sample.limitBandwidthPct),
       limitCpuPct: int(sample.limitCpuPct),
       sendLossPct: sample.sendLossPct ?? null,

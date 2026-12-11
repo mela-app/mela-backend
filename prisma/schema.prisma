@@ -45,6 +45,10 @@ enum AdminPermission {
   // MANAGE sends, publishes and features.
   VIEW_CAMPAIGNS
   MANAGE_CAMPAIGNS
+  // Live shopping (docs/features/shop.md): seller applications, sellers and
+  // their products. MANAGE approves, rejects, pauses, revokes and hides.
+  VIEW_SHOP
+  MANAGE_SHOP
 }
 
 enum UserStatus {
@@ -180,6 +184,12 @@ model User {
 
   appCrashes        AppCrash[]
   liveHealthSamples LiveHealthSample[]
+  // Live shopping (docs/features/shop.md): their shop, and the ones staff decided on.
+  sellerProfile     SellerProfile?     @relation("SellerProfile")
+  sellersDecided    SellerProfile[]    @relation("SellerDecidedBy")
+  productsModerated Product[]          @relation("ProductModeratedBy")
+  productWants      ProductWant[]
+  productContacts   ProductContact[]
 
   @@map("users")
 }
@@ -237,6 +247,10 @@ model UserSession {
   // who gets a campaign push, and crashes by version.
   appVersion               String?
   appBuild                 Int?
+  // The phone as the app names it (X-Mela-Device: "Samsung SM-A515F",
+  // "iPhone 14") - so the person can tell their devices apart in Settings ›
+  // Devices and remove one they don't know (docs/features/auth.md).
+  deviceName               String?
   rotatedAt                DateTime        @default(now())
   lastSeenAt               DateTime        @default(now())
   createdAt                DateTime        @default(now())
@@ -336,46 +350,54 @@ enum StreamEndReason {
 
 // Phase 1: go-live/watch. See docs/features/streams.md.
 model Stream {
-  id              String            @id @default(uuid())
-  hostId          String
-  title           String
-  category        String?
-  status          StreamStatus      @default(LIVE)
-  layout          StreamLayout      @default(FULL)
-  visibility      StreamVisibility  @default(PUBLIC)
+  id                String            @id @default(uuid())
+  hostId            String
+  title             String
+  category          String?
+  status            StreamStatus      @default(LIVE)
+  layout            StreamLayout      @default(FULL)
+  visibility        StreamVisibility  @default(PUBLIC)
   // Fixed when the live starts, so switching VIDEO_PROVIDER never strands
   // a live that's already running on the other vendor.
-  videoProvider   VideoProviderKind @default(AGORA)
+  videoProvider     VideoProviderKind @default(AGORA)
   // Agora channel or LiveKit room name.
-  channelName     String            @unique
-  startedAt       DateTime          @default(now())
-  endedAt         DateTime?
-  endedReason     StreamEndReason?
+  channelName       String            @unique
+  startedAt         DateTime          @default(now())
+  endedAt           DateTime?
+  endedReason       StreamEndReason?
   // Most unique viewers at once, saved when the live ends.
-  peakViewerCount Int               @default(0)
+  peakViewerCount   Int               @default(0)
   // Likes collected, saved when the live ends (counted in Redis while live).
-  likeCount       Int               @default(0)
+  likeCount         Int               @default(0)
   // Watching, counted each minute while live (LiveStatsJobs): one minute per
   // viewer per minute, and how many different people watched.
-  viewerMinutes   Int               @default(0)
-  uniqueViewers   Int               @default(0)
+  viewerMinutes     Int               @default(0)
+  uniqueViewers     Int               @default(0)
   // A recent frame of the live for discovery cards and link previews, sent
   // by the host's app while live; removed (with the file) when it ends.
-  thumbnailUrl    String?
+  thumbnailUrl      String?
   // Phase 4: one pinned chat message at a time (plan §6.13).
-  pinnedMessageId String?           @unique @db.Uuid
+  pinnedMessageId   String?           @unique @db.Uuid
   // The board: a short see-through text the host or a moderator puts on the
   // stage and drags anywhere (docs/features/streams.md) - null: none. Where
   // it sits, 0 to 1 across and down the stage.
-  boardText       String?
-  boardX          Float             @default(0.5)
-  boardY          Float             @default(0.3)
+  boardText         String?
+  boardX            Float             @default(0.5)
+  boardY            Float             @default(0.3)
+  // Live shopping (docs/features/shop.md): the product the host shows everyone
+  // now - null: none. Which of its photos is up (everyone sees the same one),
+  // shrunk to a tag or not, and where it sits (0 to 1 across and down the stage).
+  showcaseProductId String?           @db.Uuid
+  showcasePhoto     Int               @default(0)
+  showcaseMinimized Boolean           @default(false)
+  showcaseX         Float             @default(0.04)
+  showcaseY         Float             @default(0.06)
   // Phase 8: the admin kill switch (plan §6.8). Kept after an unlock, as history.
-  lockedById      String?
-  lockedReason    String?
-  lockedAt        DateTime?
-  createdAt       DateTime          @default(now())
-  updatedAt       DateTime          @updatedAt
+  lockedById        String?
+  lockedReason      String?
+  lockedAt          DateTime?
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
 
   host                 User                  @relation("StreamHost", fields: [hostId], references: [id])
   lockedBy             User?                 @relation("StreamLockedBy", fields: [lockedById], references: [id], onDelete: SetNull)
@@ -396,9 +418,15 @@ model Stream {
   sharedInMessages     DirectMessage[]
   // How its video and sound got through, measured by the apps (LiveHealthSample).
   healthSamples        LiveHealthSample[]
+  showcaseProduct      Product?              @relation("StreamShowcase", fields: [showcaseProductId], references: [id], onDelete: SetNull)
+  // Every product shown in it, and who wanted which.
+  liveProducts         LiveProduct[]
+  productWants         ProductWant[]
+  productContacts      ProductContact[]
 
   @@index([status])
   @@index([hostId, startedAt])
+  @@index([showcaseProductId])
   @@map("streams")
 }
 
@@ -546,6 +574,8 @@ enum NotificationType {
   // Security notices about the recipient's own account - no actor, always pushed.
   PASSWORD_ADDED
   PASSWORD_CHANGED
+  // Someone signed in to the account on another device.
+  NEW_SIGN_IN
   // What staff decided about something the recipient reported.
   REPORT_ACTIONED
   REPORT_DISMISSED
@@ -557,6 +587,19 @@ enum NotificationType {
   HOSTING_RESTRICTED
   HOSTING_RESTORED
   HOSTING_APPEAL_ANSWERED
+  // About the recipient's own shop (docs/features/shop.md) - always pushed.
+  SELLER_APPROVED
+  SELLER_REJECTED
+  SELLER_PAUSED
+  SELLER_RESUMED
+  SELLER_REVOKED
+  // Staff approved the seller's own request to stop selling, or kept the shop open.
+  SELLER_CLOSED
+  SELLER_CLOSE_DECLINED
+  // Staff hid, showed again or removed one of the seller's products.
+  PRODUCT_HIDDEN
+  PRODUCT_UNHIDDEN
+  PRODUCT_REMOVED
 }
 
 model Notification {
@@ -774,6 +817,8 @@ enum AuditCategory {
   ALERT
   SETTINGS
   ADMIN
+  // Live shopping: sellers and products (docs/features/shop.md).
+  SHOP
 }
 
 enum AuditActorRole {
@@ -842,19 +887,23 @@ model Conversation {
 // Kept after an unfollow or a block - the history stays readable, only
 // sending needs the two to follow each other.
 model DirectMessage {
-  id             String    @id @default(uuid(7)) @db.Uuid
-  conversationId String    @db.Uuid
-  senderId       String
-  recipientId    String
+  id                String    @id @default(uuid(7)) @db.Uuid
+  conversationId    String    @db.Uuid
+  senderId          String
+  recipientId       String
   // A photo's caption - maybe empty.
-  text           String
+  text              String
   // A photo (docs/features/messages.md); null for plain text.
-  imageUrl       String?
+  imageUrl          String?
   // A live shared to this person (docs/features/share.md) - shown as a card to
   // join it from; null otherwise. Kept, card and all, after the live ends.
-  streamId       String?
+  streamId          String?
+  // A product the message is about (docs/features/shop.md) - shown as a card
+  // above its text; null otherwise. Kept after the product is gone, the card
+  // then saying so.
+  productId         String?   @db.Uuid
   // The sending app's own id for it, so a resend after a lost answer isn't stored twice.
-  clientId       String?
+  clientId          String?
   // When the recipient opened the conversation; null while unread.
   readAt            DateTime?
   // The sender changed the text (within 15 minutes of sending).
@@ -869,11 +918,13 @@ model DirectMessage {
   recipient    User         @relation("DirectMessagesReceived", fields: [recipientId], references: [id], onDelete: Cascade)
   // A live removed for good (the Data page) leaves its cards saying so.
   stream       Stream?      @relation(fields: [streamId], references: [id], onDelete: SetNull)
+  product      Product?     @relation(fields: [productId], references: [id], onDelete: SetNull)
 
   @@unique([senderId, clientId])
   @@index([conversationId, id])
   @@index([recipientId, readAt])
   @@index([streamId])
+  @@index([productId])
   @@map("direct_messages")
 }
 
@@ -917,6 +968,8 @@ enum ReportTargetType {
   USER
   // Only its recipient can report one.
   DIRECT_MESSAGE
+  // A product in a seller's shop.
+  PRODUCT
 }
 
 enum ReportReason {
@@ -1239,21 +1292,21 @@ enum CampaignStatus {
 // A push the team sends to many people at once (docs/features/campaigns.md):
 // to everyone, or those the audience picks; now or at a set time.
 model PushCampaign {
-  id             String             @id @default(uuid(7)) @db.Uuid
+  id             String         @id @default(uuid(7)) @db.Uuid
   title          String
   body           String
   // What a tap opens: /live/<id> or /profile/<id>; null - the app itself.
   openPath       String?
   // Who it's for (CampaignAudience in src/campaigns/campaign-audience.ts).
   audience       Json
-  status         CampaignStatus     @default(SCHEDULED)
+  status         CampaignStatus @default(SCHEDULED)
   scheduledAt    DateTime
   sentAt         DateTime?
   // Accounts it was sent to.
-  recipientCount Int                @default(0)
+  recipientCount Int            @default(0)
   failureReason  String?
   createdById    String?
-  createdAt      DateTime           @default(now())
+  createdAt      DateTime       @default(now())
 
   createdBy User?              @relation(fields: [createdById], references: [id], onDelete: SetNull)
   opens     PushCampaignOpen[]
@@ -1409,6 +1462,11 @@ model LiveHealthSample {
   sendWidth         Int?
   sendHeight        Int?
   sendFps           Float?
+  // Full pictures (key frames) the biggest layer sent, and how often the
+  // server asked for one on any layer - each viewer arriving asks; many
+  // leave less of the upload for detail (video-quality-plan.md item 4).
+  sendKeyFrames     Int?
+  sendPli           Int?
   limitBandwidthPct Int?
   limitCpuPct       Int?
   sendLossPct       Float?
@@ -1446,3 +1504,235 @@ model LiveHealthSample {
   @@map("live_health_samples")
 }
 
+// --- Live shopping (docs/features/shop.md, docs/live-shopping-plan.md) -------
+
+// Where a seller is: applied, selling, turned down, stopped for a while by
+// staff, or no longer a seller. Only APPROVED sells and shows the badge.
+enum SellerStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  PAUSED
+  REVOKED
+  // Stopped selling at their own request, approved by staff - no penalty:
+  // they may apply again whenever they like.
+  CLOSED
+}
+
+// How many products a seller may keep (src/sellers/seller-rules.ts). Paid
+// plans come with subscriptions; staff can also set one seller's limit.
+enum SellerPlan {
+  FREE
+}
+
+// What a shop mainly sells, and later each product's category.
+enum ProductCategory {
+  CLOTHING
+  SHOES
+  BEAUTY
+  ELECTRONICS
+  HOME
+  KIDS
+  FOOD
+  OTHER
+}
+
+// One per person who applied to sell. A new application after a rejection
+// reuses the row; every step is in the audit log (category SHOP).
+model SellerProfile {
+  userId           String          @id
+  status           SellerStatus    @default(PENDING)
+  shopName         String
+  // The business phone buyers call, in international form (+2519...). Shown
+  // only when a buyer taps Call.
+  phone            String
+  city             String
+  category         ProductCategory
+  about            String?
+  plan             SellerPlan      @default(FREE)
+  // Staff's own limit for this seller; null: the plan's.
+  productLimit     Int?
+  // When they agreed to the seller rules (SELLER_POLICY_VERSION).
+  policyVersion    String
+  policyAcceptedAt DateTime
+  // The latest application.
+  appliedAt        DateTime
+  // First approved - "selling since".
+  approvedAt       DateTime?
+  // The latest staff decision on it: approve, reject, pause, resume, revoke.
+  decidedAt        DateTime?
+  decidedById      String?
+  // What the seller is told: why it was rejected, paused or revoked.
+  decisionReason   String?
+  // The seller asked to stop selling and staff haven't answered yet; null
+  // otherwise. Their own words, if they gave any.
+  closeRequestedAt DateTime?
+  closeReason      String?
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  user      User      @relation("SellerProfile", fields: [userId], references: [id], onDelete: Cascade)
+  decidedBy User?     @relation("SellerDecidedBy", fields: [decidedById], references: [id], onDelete: SetNull)
+  products  Product[]
+
+  @@index([status, appliedAt])
+  // Searching shops by name (pg_trgm).
+  @@index([shopName(ops: raw("gin_trgm_ops"))], type: Gin)
+  @@map("seller_profiles")
+}
+
+enum ProductCondition {
+  NEW
+  USED
+}
+
+// ACTIVE and SOLD_OUT are in the shop; DELETED (by the seller) and REMOVED (by
+// staff) are gone for good, kept only for reports, the audit log and, later,
+// contacts and orders. Hiding is separate (hiddenAt): it can be undone.
+enum ProductStatus {
+  ACTIVE
+  SOLD_OUT
+  DELETED
+  REMOVED
+}
+
+// A product in a seller's shop (docs/features/shop.md). Buyers see it while
+// it's ACTIVE or SOLD_OUT, not hidden, and its seller is APPROVED.
+model Product {
+  id            String           @id @default(uuid(7)) @db.Uuid
+  sellerId      String
+  title         String
+  // One line under the name.
+  caption       String?
+  description   String?
+  // In the currency's minor unit (santim for ETB), so payments later need no change.
+  priceMinor    Int
+  currency      String           @default("ETB")
+  category      ProductCategory
+  condition     ProductCondition @default(NEW)
+  // How many are left, when the seller says; null: not tracked.
+  stock         Int?
+  tags          String[]
+  status        ProductStatus    @default(ACTIVE)
+  // Staff hid it from buyers; the seller sees why.
+  hiddenAt      DateTime?
+  hiddenReason  String?
+  // Staff removed it (status REMOVED); the seller was told why.
+  removedAt     DateTime?
+  removedReason String?
+  // Whoever on staff hid or removed it last.
+  moderatedById String?
+  deletedAt     DateTime?
+  // What search matches, lowercase: name, caption, tags, description, category, the
+  // shop's name and city, the seller's username and name. Kept current by
+  // products/product-search.ts (refreshSearchText), never written directly.
+  searchText    String           @default("")
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+
+  seller      SellerProfile    @relation(fields: [sellerId], references: [userId], onDelete: Cascade)
+  moderatedBy User?            @relation("ProductModeratedBy", fields: [moderatedById], references: [id], onDelete: SetNull)
+  photos      ProductPhoto[]
+  // Lives showing it now, lives it was shown in, and who wanted it there.
+  showcasedIn Stream[]         @relation("StreamShowcase")
+  shownIn     LiveProduct[]
+  wants       ProductWant[]
+  // Messages about it, and buyers who called or messaged the seller about it.
+  messages    DirectMessage[]
+  contacts    ProductContact[]
+
+  // A shop's products, newest first (ids are time-ordered, so they page by id).
+  @@index([sellerId, id(sort: Desc)])
+  // The console's lists.
+  @@index([status, createdAt(sort: Desc)])
+  // The Shopping feed, newest first.
+  @@index([status, id(sort: Desc)])
+  // Search: parts of words and spelling mistakes (pg_trgm).
+  @@index([searchText(ops: raw("gin_trgm_ops"))], type: Gin)
+  @@map("products")
+}
+
+// A product's photos in order; position 0 is the cover. [key] is where it is
+// in storage (products/<sellerId>/<uuid>.jpg), [url] where it's read from.
+model ProductPhoto {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  productId String   @db.Uuid
+  key       String
+  url       String
+  position  Int
+  createdAt DateTime @default(now())
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId, position])
+  @@map("product_photos")
+}
+
+// A product shown in a live (docs/features/shop.md): the live's 🛍 list for
+// viewers, and the console's history of what each live showed.
+model LiveProduct {
+  streamId     String
+  productId    String   @db.Uuid
+  firstShownAt DateTime @default(now())
+  lastShownAt  DateTime @default(now())
+
+  stream  Stream  @relation(fields: [streamId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@id([streamId, productId])
+  @@index([productId])
+  @@map("live_products")
+}
+
+// "I want this": one tap per person, product and live. The seller sees the
+// count while live and who it was afterwards; it's not a chat message.
+model ProductWant {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  productId String   @db.Uuid
+  userId    String
+  streamId  String
+  createdAt DateTime @default(now())
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  stream  Stream  @relation(fields: [streamId], references: [id], onDelete: Cascade)
+
+  @@unique([streamId, productId, userId])
+  // Who wanted a product, newest first (ids are time-ordered).
+  @@index([productId, id(sort: Desc)])
+  @@index([userId])
+  @@map("product_wants")
+}
+
+enum ContactChannel {
+  CALL
+  MESSAGE
+}
+
+// A buyer tapped Call or Message on a product (docs/features/shop.md) - the
+// seller's "people who contacted you", and the seed of orders later. A repeat
+// tap by the same person, product and channel within a few minutes isn't
+// recorded again.
+model ProductContact {
+  id        String         @id @default(uuid(7)) @db.Uuid
+  productId String         @db.Uuid
+  buyerId   String
+  // The seller then, kept so their counts don't need the product.
+  sellerId  String
+  channel   ContactChannel
+  // The live it was tapped in, when it was.
+  streamId  String?
+  createdAt DateTime       @default(now())
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  buyer   User    @relation(fields: [buyerId], references: [id], onDelete: Cascade)
+  stream  Stream? @relation(fields: [streamId], references: [id], onDelete: SetNull)
+
+  // Who contacted about a product, newest first (ids are time-ordered).
+  @@index([productId, id(sort: Desc)])
+  // A seller's counts, and the repeat check.
+  @@index([sellerId, createdAt])
+  @@index([buyerId, productId, channel, createdAt])
+  @@index([streamId])
+  @@map("product_contacts")
+}

@@ -19,6 +19,10 @@ describe('AdminAnalyticsService', () => {
     liveMinutes: 0,
     viewerMinutes: 0,
     installs: 0,
+    sellerApplications: 0,
+    newProducts: 0,
+    contacts: 0,
+    wants: 0,
     ...extra,
   });
 
@@ -27,8 +31,21 @@ describe('AdminAnalyticsService', () => {
     // days, platforms, cohorts - in the order the service asks.
     prisma.$queryRaw
       .mockResolvedValueOnce([
-        day('2026-11-01', { newUsers: 3, lives: 2, viewerMinutes: 40, installs: 1 }),
-        day('2026-11-02', { newUsers: 2, lives: 1, viewerMinutes: 10 }),
+        day('2026-11-01', {
+          newUsers: 3,
+          lives: 2,
+          viewerMinutes: 40,
+          installs: 1,
+          contacts: 4,
+          wants: 9,
+        }),
+        day('2026-11-02', {
+          newUsers: 2,
+          lives: 1,
+          viewerMinutes: 10,
+          newProducts: 3,
+          contacts: 1,
+        }),
       ])
       .mockResolvedValueOnce([
         { platform: 'ANDROID', users: 90 },
@@ -85,6 +102,9 @@ describe('AdminAnalyticsService', () => {
       lives: 3,
       viewerMinutes: 50,
       installs: 1,
+      newProducts: 3,
+      contacts: 5,
+      wants: 9,
       dailyActive: 20,
       weeklyActive: 50,
       monthlyActive: 100,

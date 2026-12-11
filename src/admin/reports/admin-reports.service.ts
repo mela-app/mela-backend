@@ -53,6 +53,8 @@ export function caseLabel(targetType: ReportTargetType, snapshot: Prisma.JsonVal
       return `Profile of ${who}`;
     case ReportTargetType.DIRECT_MESSAGE:
       return `Private message from ${who}`;
+    case ReportTargetType.PRODUCT:
+      return shown.title?.trim() ? `Product "${shown.title}" by ${who}` : `Product by ${who}`;
   }
 }
 
@@ -147,6 +149,7 @@ export class AdminReportsService {
       select: {
         status: true,
         targetType: true,
+        targetId: true,
         snapshot: true,
         reports: { select: { reporterId: true } },
       },
@@ -168,6 +171,7 @@ export class AdminReportsService {
       outcome,
       actorId: admin.id,
       targetType: found.targetType,
+      targetId: found.targetId,
       label: caseLabel(found.targetType, found.snapshot),
       reporterIds: [...new Set(found.reports.flatMap((report) => report.reporterId ?? []))],
       note: trimmed,
@@ -221,6 +225,14 @@ export class AdminReportsService {
         return (await this.prisma.user.findUnique(where)) !== null;
       case ReportTargetType.DIRECT_MESSAGE:
         return (await this.prisma.directMessage.findUnique(where)) !== null;
+      case ReportTargetType.PRODUCT: {
+        // Deleted by the seller or removed by staff counts as gone.
+        const product = await this.prisma.product.findUnique({
+          where: { id },
+          select: { status: true },
+        });
+        return product !== null && product.status !== 'DELETED' && product.status !== 'REMOVED';
+      }
     }
   }
 }

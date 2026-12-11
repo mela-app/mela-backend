@@ -7,6 +7,7 @@ import { ModeratorsModule } from '../moderators/moderators.module';
 import { RecordingPermissionsModule } from '../recording-permissions/recording-permissions.module';
 import { RoomBansModule } from '../room-bans/room-bans.module';
 import { RoomChatMutesModule } from '../room-chat-mutes/room-chat-mutes.module';
+import { ShowcaseModule } from '../showcase/showcase.module';
 import { SocialModule } from '../social/social.module';
 import { StreamsModule } from '../streams/streams.module';
 import { RealtimeGateway } from './realtime.gateway';
@@ -31,6 +32,8 @@ import { RealtimeGateway } from './realtime.gateway';
     SocialModule,
     // Online, last seen and typing in private messages.
     DirectMessagesModule,
+    // The product shown in a live, in the room state.
+    ShowcaseModule,
   ],
   providers: [RealtimeGateway],
   // The admin console's alerts reach rooms through it; everything else

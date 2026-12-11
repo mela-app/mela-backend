@@ -3,12 +3,14 @@ import {
   AdminPermission,
   HostingAppealState,
   ReportCaseStatus,
+  SellerStatus,
   StreamStatus,
   UserStatus,
 } from '@prisma/client';
 import { LivePresenceService } from '../../common/presence/live-presence.service';
 import { activeRestrictionWhere } from '../../hosting-restrictions/hosting-rules';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { BUYER_VISIBLE } from '../../products/product-rules';
 import { AdminPrincipal } from '../admin.guard';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -53,6 +55,13 @@ export class AdminOverviewService {
       openReports,
       urgentReports,
       hostingAppeals,
+      pendingSellers,
+      closeRequests,
+      sellers,
+      products,
+      newProducts,
+      contacts,
+      wants,
       daily,
     ] = await Promise.all([
       this.presence
@@ -73,6 +82,17 @@ export class AdminOverviewService {
           appealState: HostingAppealState.WAITING_STAFF,
         },
       }),
+      // Seller applications waiting for a decision (docs/features/shop.md).
+      this.prisma.sellerProfile.count({ where: { status: SellerStatus.PENDING } }),
+      // Sellers who asked to stop selling, waiting for an answer.
+      this.prisma.sellerProfile.count({ where: { closeRequestedAt: { not: null } } }),
+      // Selling now, and what buyers can see in shops; products added in the last day.
+      this.prisma.sellerProfile.count({ where: { status: SellerStatus.APPROVED } }),
+      this.prisma.product.count({ where: BUYER_VISIBLE }),
+      this.prisma.product.count({ where: { createdAt: { gte: since } } }),
+      // Buyers' Call/Message taps and "I want this" taps in the last day.
+      this.prisma.productContact.count({ where: { createdAt: { gte: since } } }),
+      this.prisma.productWant.count({ where: { createdAt: { gte: since } } }),
       this.dailySeries(),
     ]);
 
@@ -95,6 +115,18 @@ export class AdminOverviewService {
       // Only for staff who may see hosting restrictions.
       hosting: admin.permissions.includes(AdminPermission.VIEW_HOSTING_RESTRICTIONS)
         ? { waitingAppeals: hostingAppeals }
+        : null,
+      // Only for staff who may see the shop.
+      shop: admin.permissions.includes(AdminPermission.VIEW_SHOP)
+        ? {
+            pendingSellers,
+            closeRequests,
+            sellers,
+            products,
+            newProducts24h: newProducts,
+            contacts24h: contacts,
+            wants24h: wants,
+          }
         : null,
       daily,
     };

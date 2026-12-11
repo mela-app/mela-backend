@@ -40,6 +40,8 @@ describe('LiveHealthService', () => {
             seconds: 10,
             sendKbps: 2600,
             limitBandwidthPct: 40,
+            sendKeyFrames: 3,
+            sendPli: 5,
             sendLayers: [{ rid: 'f', width: 1280, height: 720, fps: 30, kbps: 2400 }],
           },
         ],
@@ -66,6 +68,8 @@ describe('LiveHealthService', () => {
     });
     // A reading whose time can't be right is put at when it arrived.
     expect(host.at).toEqual(now);
+    expect(host).toMatchObject({ sendKeyFrames: 3, sendPli: 5 });
+    expect(viewer).toMatchObject({ sendKeyFrames: null, sendPli: null });
     expect(host.sendLayers).toEqual([{ rid: 'f', width: 1280, height: 720, fps: 30, kbps: 2400 }]);
   });
 

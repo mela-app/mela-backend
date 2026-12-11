@@ -24,6 +24,15 @@ describe('what the app says about itself', () => {
     expect(appClientOf({})).toEqual({});
   });
 
+  it('reads the device name, printable and short', () => {
+    expect(appClientOf({ 'x-mela-device': '  Samsung   SM-A515F ' })).toEqual({
+      device: 'Samsung SM-A515F',
+    });
+    expect(appClientOf({ 'x-mela-device': 'iPhone 14\u0000\n' })).toEqual({ device: 'iPhone 14' });
+    expect(appClientOf({ 'x-mela-device': 'x'.repeat(200) }).device).toHaveLength(60);
+    expect(appClientOf({ 'x-mela-device': '\u0007' })).toEqual({});
+  });
+
   it('tells where an install came from out of the Play referrer', () => {
     expect(installSource('mela_open=live%2F0f9e4a1e-1111-4a3b-9c8d-123456789abc')).toBe(
       'shared_live',

@@ -20,6 +20,7 @@ import { RoomBansService } from '../room-bans/room-bans.service';
 import { RoomChatMutesService } from '../room-chat-mutes/room-chat-mutes.service';
 import { SocialService } from '../social/social.service';
 import { StreamsService } from '../streams/streams.service';
+import { ShowcaseService } from '../showcase/showcase.service';
 import { RealtimeGateway } from './realtime.gateway';
 
 const LIVE = '3f1c9a52-7c2e-4a8b-9d7e-2b6f0c1d4e5a';
@@ -119,6 +120,9 @@ describe('RealtimeGateway', () => {
     canSignalTyping: jest.fn().mockResolvedValue(true),
     markSeen: jest.fn(async () => new Date('2026-11-20T10:00:00Z')),
   };
+  const showcase = {
+    stateFor: jest.fn(),
+  };
   const roomEmit = jest.fn();
   // Volatile broadcasts land in roomEmit too.
   const roomExcept = jest.fn(() => ({ emit: roomEmit, volatile: { emit: roomEmit } }));
@@ -149,6 +153,7 @@ describe('RealtimeGateway', () => {
       recordingPermissions as unknown as RecordingPermissionsService,
       social as unknown as SocialService,
       activityStatus as unknown as ActivityStatusService,
+      showcase as unknown as ShowcaseService,
     );
     gateway.server = server as unknown as Server;
     return gateway;
@@ -156,6 +161,7 @@ describe('RealtimeGateway', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    showcase.stateFor.mockResolvedValue({ showcase: null, shownCount: 0 });
     streams.findLive.mockResolvedValue({
       id: LIVE,
       hostId: 'host-1',
@@ -284,6 +290,8 @@ describe('RealtimeGateway', () => {
         likeCount: 5,
         moderatorIds: ['mod-1'],
         board: { text: 'Round 3 at 8:30', x: 0.2, y: 0.1 },
+        showcase: null,
+        shownCount: 0,
         messages: [message],
       });
       expect(socket.join).toHaveBeenCalledWith(`stream:${LIVE}`);
@@ -350,12 +358,45 @@ describe('RealtimeGateway', () => {
         likeCount: 5,
         moderatorIds: ['mod-1'],
         board: { text: 'Round 3 at 8:30', x: 0.2, y: 0.1 },
+        showcase: null,
+        shownCount: 0,
         chatMuted: false,
         chatMutedUntil: null,
         canRecord: false,
       });
       expect(socket.join).toHaveBeenCalledWith(`stream:${LIVE}`);
       expect(presence.addViewer).toHaveBeenCalledWith(LIVE, 'viewer-1', 'socket-1');
+    });
+
+    it('get the product shown in the live with the room state', async () => {
+      const shown = {
+        product: {
+          id: 'p1',
+          title: 'Shoes',
+          caption: null,
+          priceMinor: 150000,
+          currency: 'ETB',
+          stock: 2,
+          photos: ['a'],
+        },
+        photo: 0,
+        minimized: false,
+        x: 0.04,
+        y: 0.06,
+      };
+      showcase.stateFor.mockResolvedValueOnce({ showcase: shown, shownCount: 3 });
+
+      const ack = await makeGateway().onStreamJoin(fakeSocket() as never, { streamId: LIVE });
+
+      expect(ack).toMatchObject({ ok: true, showcase: shown, shownCount: 3 });
+    });
+
+    it('still get in when the showcase can not be read', async () => {
+      showcase.stateFor.mockRejectedValueOnce(new Error('db down'));
+
+      const ack = await makeGateway().onStreamJoin(fakeSocket() as never, { streamId: LIVE });
+
+      expect(ack).toMatchObject({ ok: true, showcase: null, shownCount: 0 });
     });
 
     it('lets staff watch unseen: not counted, not announced, whatever bans - and silent', async () => {
@@ -1108,6 +1149,8 @@ describe('RealtimeGateway', () => {
         imageUrl: null,
         streamId: null,
         stream: null,
+        productId: null,
+        product: null,
       };
 
       makeGateway().handleDirectMessageSent({
@@ -1651,6 +1694,20 @@ describe('RealtimeGateway', () => {
       expect(disconnectSockets).toHaveBeenCalledWith(true);
     });
 
+    it('closes only the devices the person signed out, not their others', () => {
+      const disconnectSockets = jest.fn();
+      server.in.mockReturnValueOnce({ socketsLeave: jest.fn(), disconnectSockets });
+
+      makeGateway().handleUserDevicesRemoved({
+        userId: 'user-1',
+        sessionIds: ['s-1', 's-2'],
+        everywhereElse: true,
+      });
+
+      expect(server.in).toHaveBeenCalledWith(['session:s-1', 'session:s-2']);
+      expect(disconnectSockets).toHaveBeenCalledWith(true);
+    });
+
     it('counts the devices an alert would reach, on every API instance', async () => {
       const gateway = makeGateway();
       const rooms: Record<string, Set<string>> = { [`stream:${LIVE}`]: new Set(['a', 'b']) };
@@ -1772,6 +1829,53 @@ describe('RealtimeGateway', () => {
       await makeGateway().onDirectTyping(fakeSocket() as never, { userId: PARTNER, typing: true });
 
       expect(roomEmit).not.toHaveBeenCalledWith('dm:typing', expect.anything());
+    });
+  });
+
+  describe('live shopping', () => {
+    it('tells everyone in the live what product is shown', () => {
+      makeGateway().handleShowcaseChanged({
+        streamId: LIVE,
+        hostId: 'host-1',
+        actorId: 'host-1',
+        showcase: null,
+        shownCount: 2,
+        action: 'unshown',
+        product: { id: 'p1', title: 'Shoes' },
+      });
+
+      expect(server.to).toHaveBeenCalledWith(`stream:${LIVE}`);
+      expect(roomEmit).toHaveBeenCalledWith('stream:showcase', {
+        streamId: LIVE,
+        showcase: null,
+        shownCount: 2,
+      });
+    });
+
+    it('sends "I want this" counts to the seller only, the latest of a burst', () => {
+      jest.useFakeTimers();
+      try {
+        const gateway = makeGateway();
+        const wanted = {
+          streamId: LIVE,
+          productId: 'p1',
+          sellerId: 'host-1',
+          userId: 'u1',
+          title: 'Shoes',
+        };
+        gateway.handleProductWanted({ ...wanted, count: 1 });
+        gateway.handleProductWanted({ ...wanted, userId: 'u2', count: 2 });
+        gateway.handleProductWanted({ ...wanted, userId: 'u3', count: 3 });
+        jest.advanceTimersByTime(1000);
+
+        expect(server.to).toHaveBeenCalledWith('user:host-1');
+        expect(roomEmit.mock.calls.filter(([event]) => event === 'stream:wants')).toEqual([
+          ['stream:wants', { streamId: LIVE, productId: 'p1', count: 1 }],
+          ['stream:wants', { streamId: LIVE, productId: 'p1', count: 3 }],
+        ]);
+      } finally {
+        jest.useRealTimers();
+      }
     });
   });
 });

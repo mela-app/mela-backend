@@ -25,6 +25,8 @@ export interface HealthReading {
   sendKbps: number | null;
   sendHeight: number | null;
   sendFps: number | null;
+  sendKeyFrames: number | null;
+  sendPli: number | null;
   limitBandwidthPct: number | null;
   limitCpuPct: number | null;
   sendLossPct: number | null;
@@ -74,6 +76,10 @@ export interface HealthPerson {
   sendKbps: number | null;
   sendHeight: number | null;
   sendFps: number | null;
+  // Full pictures (key frames) a minute on the biggest layer, and the
+  // server's requests for one on any layer - null from older apps.
+  keyFramesPerMinute: number | null;
+  pliPerMinute: number | null;
   limitBandwidthPct: number | null;
   limitCpuPct: number | null;
   sendLossPct: number | null;
@@ -159,6 +165,10 @@ const PAUSED = { fair: 5, poor: 20 };
 const CONCEALED = { fair: 3, poor: 8 };
 // How much of the time the host's phone held the video back for its upload.
 const HOST_LIMIT = { fair: 15, poor: 40 };
+// Full pictures a minute on the host's biggest layer: each is several times
+// an ordinary frame, so beyond one every 5 seconds the picture gets visibly
+// softer, and at one every 2 seconds much softer.
+const KEY_FRAMES = { fair: 12, poor: 30 };
 const RTT = { fair: 150, poor: 250 };
 
 const MINUTE_MS = 60_000;
@@ -238,6 +248,11 @@ function personOf(readings: HealthReading[]): HealthPerson {
   const receiving = readings.filter(isReceiving);
   const receivingMinutes = sum(receiving.map((r) => r.seconds)) / 60;
   const sending = readings.filter((r) => r.sendKbps !== null);
+  // Only readings from apps that count them: older ones would dilute the rate.
+  const counted = sending.filter((r) => r.sendKeyFrames !== null);
+  const countedMinutes = sum(counted.map((r) => r.seconds)) / 60;
+  const perMinute = (values: Array<number | null>) =>
+    countedMinutes > 0 ? round(sum(values) / countedMinutes, 1) : null;
   const freezes = sum(receiving.map((r) => r.freezes));
   const pausedMs = sum(receiving.map((r) => r.pausedMs));
   const person = {
@@ -261,6 +276,8 @@ function personOf(readings: HealthReading[]): HealthPerson {
       sending.map((r) => r.sendFps),
       1,
     ),
+    keyFramesPerMinute: perMinute(counted.map((r) => r.sendKeyFrames)),
+    pliPerMinute: perMinute(counted.map((r) => r.sendPli)),
     limitBandwidthPct: mean(sending.map((r) => r.limitBandwidthPct)),
     limitCpuPct: mean(sending.map((r) => r.limitCpuPct)),
     sendLossPct: mean(
@@ -429,6 +446,18 @@ function findingsOf(
         title: `${host.sendLossPct}% of the host's video was lost on the way to the server`,
         detail:
           "Lost before the server even had it, so every viewer saw the damage. That's the host's network (or the server's own download).",
+      });
+    }
+    const keyFrames = host.keyFramesPerMinute ?? 0;
+    if (keyFrames >= KEY_FRAMES.fair) {
+      findings.push({
+        level: keyFrames >= KEY_FRAMES.poor ? 'bad' : 'warn',
+        title: `The host's phone sent ${keyFrames} full pictures a minute`,
+        detail:
+          "Every viewer arriving, every home preview, and every viewer whose connection lost the picture asks the host's phone for a full picture" +
+          (host.pliPerMinute !== null ? ` (asked ${host.pliPerMinute} times a minute)` : '') +
+          ". A full picture is several times an ordinary one, so many of them leave less of the upload for detail, and every viewer's picture gets softer. " +
+          "LiveKit's pli_throttle setting (infra/livekit/livekit.yaml) limits how often the server passes the asks on.",
       });
     }
   }
