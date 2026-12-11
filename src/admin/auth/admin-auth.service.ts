@@ -245,7 +245,14 @@ export class AdminAuthService implements OnModuleInit {
     const sessions = await this.prisma.userSession.findMany({
       where: { userId: admin.id },
       orderBy: { lastSeenAt: 'desc' },
-      select: { id: true, platform: true, createdAt: true, lastSeenAt: true },
+      select: {
+        id: true,
+        platform: true,
+        deviceName: true,
+        appVersion: true,
+        createdAt: true,
+        lastSeenAt: true,
+      },
     });
     return {
       items: sessions.map((session) => ({ ...session, current: session.id === admin.sessionId })),

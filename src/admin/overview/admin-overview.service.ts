@@ -56,6 +56,7 @@ export class AdminOverviewService {
       urgentReports,
       hostingAppeals,
       pendingSellers,
+      closeRequests,
       sellers,
       products,
       newProducts,
@@ -83,6 +84,8 @@ export class AdminOverviewService {
       }),
       // Seller applications waiting for a decision (docs/features/shop.md).
       this.prisma.sellerProfile.count({ where: { status: SellerStatus.PENDING } }),
+      // Sellers who asked to stop selling, waiting for an answer.
+      this.prisma.sellerProfile.count({ where: { closeRequestedAt: { not: null } } }),
       // Selling now, and what buyers can see in shops; products added in the last day.
       this.prisma.sellerProfile.count({ where: { status: SellerStatus.APPROVED } }),
       this.prisma.product.count({ where: BUYER_VISIBLE }),
@@ -117,6 +120,7 @@ export class AdminOverviewService {
       shop: admin.permissions.includes(AdminPermission.VIEW_SHOP)
         ? {
             pendingSellers,
+            closeRequests,
             sellers,
             products,
             newProducts24h: newProducts,

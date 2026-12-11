@@ -247,6 +247,10 @@ model UserSession {
   // who gets a campaign push, and crashes by version.
   appVersion               String?
   appBuild                 Int?
+  // The phone as the app names it (X-Mela-Device: "Samsung SM-A515F",
+  // "iPhone 14") - so the person can tell their devices apart in Settings ›
+  // Devices and remove one they don't know (docs/features/auth.md).
+  deviceName               String?
   rotatedAt                DateTime        @default(now())
   lastSeenAt               DateTime        @default(now())
   createdAt                DateTime        @default(now())
@@ -570,6 +574,8 @@ enum NotificationType {
   // Security notices about the recipient's own account - no actor, always pushed.
   PASSWORD_ADDED
   PASSWORD_CHANGED
+  // Someone signed in to the account on another device.
+  NEW_SIGN_IN
   // What staff decided about something the recipient reported.
   REPORT_ACTIONED
   REPORT_DISMISSED
@@ -587,6 +593,9 @@ enum NotificationType {
   SELLER_PAUSED
   SELLER_RESUMED
   SELLER_REVOKED
+  // Staff approved the seller's own request to stop selling, or kept the shop open.
+  SELLER_CLOSED
+  SELLER_CLOSE_DECLINED
   // Staff hid, showed again or removed one of the seller's products.
   PRODUCT_HIDDEN
   PRODUCT_UNHIDDEN
@@ -1500,6 +1509,9 @@ enum SellerStatus {
   REJECTED
   PAUSED
   REVOKED
+  // Stopped selling at their own request, approved by staff - no penalty:
+  // they may apply again whenever they like.
+  CLOSED
 }
 
 // How many products a seller may keep (src/sellers/seller-rules.ts). Paid
@@ -1547,6 +1559,10 @@ model SellerProfile {
   decidedById      String?
   // What the seller is told: why it was rejected, paused or revoked.
   decisionReason   String?
+  // The seller asked to stop selling and staff haven't answered yet; null
+  // otherwise. Their own words, if they gave any.
+  closeRequestedAt DateTime?
+  closeReason      String?
   createdAt        DateTime        @default(now())
   updatedAt        DateTime        @updatedAt
 

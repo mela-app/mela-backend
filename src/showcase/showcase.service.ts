@@ -317,7 +317,13 @@ export class ShowcaseService {
 
   @OnEvent(DomainEvents.SellerDecided, { async: true })
   async onSellerDecided(payload: SellerDecidedPayload) {
-    if (payload.decision !== 'pause' && payload.decision !== 'revoke') return;
+    if (
+      payload.decision !== 'pause' &&
+      payload.decision !== 'revoke' &&
+      payload.decision !== 'close'
+    ) {
+      return;
+    }
     try {
       await this.takeDown({ hostId: payload.userId, showcaseProductId: { not: null } });
     } catch (error) {

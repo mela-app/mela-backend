@@ -55,6 +55,10 @@ export const DomainEvents = {
   SellerUpdated: 'seller.updated',
   SellerDecided: 'seller.decided',
   SellerLimitChanged: 'seller.limit_changed',
+  // The seller asked to stop selling, took it back, or staff kept the shop open.
+  SellerCloseRequested: 'seller.close_requested',
+  SellerCloseWithdrawn: 'seller.close_withdrawn',
+  SellerCloseDeclined: 'seller.close_declined',
   ProductChanged: 'product.changed',
   ProductModerated: 'product.moderated',
   ShowcaseChanged: 'showcase.changed',
@@ -85,6 +89,8 @@ export const DomainEvents = {
   UserRoleChanged: 'user.role_changed',
   UserAdminPermissionsChanged: 'user.admin_permissions_changed',
   UserSessionsRevoked: 'user.sessions_revoked',
+  // The person signed some of their own devices out (Settings › Devices).
+  UserDevicesRemoved: 'user.devices_removed',
   // Staff's private notes on an account (the console's user page).
   UserNoteAdded: 'user.note_added',
   UserNoteDeleted: 'user.note_deleted',
@@ -323,6 +329,26 @@ export interface HostingReasonSavedPayload {
 }
 
 // Someone applied to sell (again, after a rejection or a revoke).
+export interface SellerCloseRequestedPayload {
+  userId: string;
+  shopName: string;
+  // The seller's own words, if any.
+  reason: string | null;
+}
+
+export interface SellerCloseWithdrawnPayload {
+  userId: string;
+  shopName: string;
+}
+
+export interface SellerCloseDeclinedPayload {
+  userId: string;
+  actorId: string;
+  shopName: string;
+  // What the seller reads: why the shop stays open for now.
+  reason: string;
+}
+
 export interface SellerAppliedPayload {
   userId: string;
   shopName: string;
@@ -342,7 +368,8 @@ export interface SellerUpdatedPayload {
 export interface SellerDecidedPayload {
   userId: string;
   actorId: string;
-  decision: 'approve' | 'reject' | 'pause' | 'resume' | 'revoke';
+  // close: staff approved the seller's own request to stop selling.
+  decision: 'approve' | 'reject' | 'pause' | 'resume' | 'revoke' | 'close';
   shopName: string;
   reason: string | null;
 }
@@ -700,6 +727,14 @@ export interface UserNoteChangedPayload {
 export interface UserSessionsRevokedPayload {
   userId: string;
   actorId: string;
+}
+
+export interface UserDevicesRemovedPayload {
+  userId: string;
+  // The sessions ended - each a device.
+  sessionIds: string[];
+  // "Sign out all other devices", rather than one.
+  everywhereElse: boolean;
 }
 
 export interface AccountCredentialChangedPayload {

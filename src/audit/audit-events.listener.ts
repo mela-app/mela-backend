@@ -45,6 +45,9 @@ import {
   HostingRestrictionLiftedPayload,
   SellerAppliedPayload,
   SellerDecidedPayload,
+  SellerCloseRequestedPayload,
+  SellerCloseWithdrawnPayload,
+  SellerCloseDeclinedPayload,
   SellerLimitChangedPayload,
   ProductChangedPayload,
   ProductModeratedPayload,
@@ -77,6 +80,7 @@ import {
   UserRoleChangedPayload,
   UserAdminPermissionsChangedPayload,
   UserSessionsRevokedPayload,
+  UserDevicesRemovedPayload,
   UserNoteChangedPayload,
   CampaignChangedPayload,
   AnnouncementChangedPayload,
@@ -127,6 +131,15 @@ export class AuditEventsListener {
   @OnEvent(DomainEvents.UserLoggedOut)
   onLoggedOut(payload: UserLoggedOutPayload) {
     return this.track(async () => ({ action: 'auth.signed_out', actorId: payload.userId }));
+  }
+
+  @OnEvent(DomainEvents.UserDevicesRemoved)
+  onDevicesRemoved(payload: UserDevicesRemovedPayload) {
+    return this.track(async () => ({
+      action: 'auth.devices_removed',
+      actorId: payload.userId,
+      metadata: { count: payload.sessionIds.length, everywhereElse: payload.everywhereElse },
+    }));
   }
 
   @OnEvent(DomainEvents.AdminSignedIn)
@@ -888,6 +901,38 @@ export class AuditEventsListener {
     }));
   }
 
+  @OnEvent(DomainEvents.SellerCloseRequested)
+  onSellerCloseRequested(payload: SellerCloseRequestedPayload) {
+    return this.track(async () => ({
+      action: 'seller.close_requested',
+      actorId: payload.userId,
+      target: await this.userTarget(payload.userId),
+      reason: payload.reason,
+      metadata: { shopName: payload.shopName },
+    }));
+  }
+
+  @OnEvent(DomainEvents.SellerCloseWithdrawn)
+  onSellerCloseWithdrawn(payload: SellerCloseWithdrawnPayload) {
+    return this.track(async () => ({
+      action: 'seller.close_withdrawn',
+      actorId: payload.userId,
+      target: await this.userTarget(payload.userId),
+      metadata: { shopName: payload.shopName },
+    }));
+  }
+
+  @OnEvent(DomainEvents.SellerCloseDeclined)
+  onSellerCloseDeclined(payload: SellerCloseDeclinedPayload) {
+    return this.track(async () => ({
+      action: 'seller.close_declined',
+      actorId: payload.actorId,
+      target: await this.userTarget(payload.userId),
+      reason: payload.reason,
+      metadata: { shopName: payload.shopName },
+    }));
+  }
+
   @OnEvent(DomainEvents.SellerDecided)
   onSellerDecided(payload: SellerDecidedPayload) {
     const action = (
@@ -897,6 +942,7 @@ export class AuditEventsListener {
         pause: 'seller.paused',
         resume: 'seller.resumed',
         revoke: 'seller.revoked',
+        close: 'seller.closed',
       } as const
     )[payload.decision];
     return this.track(async () => ({

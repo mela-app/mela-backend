@@ -1,5 +1,5 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
-import { GuestRequestInitiator, NotificationType } from '@prisma/client';
+import { GuestRequestInitiator, NotificationType, SessionPlatform } from '@prisma/client';
 import { DomainEvents } from '../common/events/domain-events';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { RedisService } from '../common/redis/redis.service';
@@ -23,7 +23,7 @@ describe('NotificationsService', () => {
       updateMany: jest.fn(),
     },
     notificationSettings: { findMany: jest.fn(), findUnique: jest.fn(), upsert: jest.fn() },
-    userSession: { updateMany: jest.fn() },
+    userSession: { updateMany: jest.fn(), count: jest.fn().mockResolvedValue(1) },
   };
   const redisClient = { set: jest.fn(), incr: jest.fn(), expire: jest.fn() };
   const redis = { getClient: () => redisClient } as unknown as RedisService;
@@ -409,6 +409,72 @@ describe('NotificationsService', () => {
         expect.objectContaining({
           title: 'Password changed',
           data: { type: NotificationType.PASSWORD_CHANGED },
+        }),
+      );
+    });
+  });
+
+  describe('a new sign-in', () => {
+    it("tells the account's other devices, always, saying where", async () => {
+      prisma.userSession.count.mockResolvedValueOnce(2);
+
+      await service().onLoggedIn({
+        userId: 'u1',
+        platform: SessionPlatform.IOS,
+        method: 'password',
+      });
+
+      expect(prisma.notificationSettings.findMany).not.toHaveBeenCalled();
+      expect(pushQueue.enqueue).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'New sign-in to your account',
+          body: expect.stringContaining('on an iPhone'),
+          data: { type: NotificationType.NEW_SIGN_IN },
+        }),
+      );
+    });
+
+    it('says nothing for the only device signed in', async () => {
+      prisma.userSession.count.mockResolvedValueOnce(1);
+
+      await service().onLoggedIn({ userId: 'u1', platform: SessionPlatform.ANDROID });
+
+      expect(pushQueue.enqueue).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("the seller's request to stop selling", () => {
+    it('tells them the shop is closed, and that they may sell again', async () => {
+      await service().onSellerDecided({
+        userId: 'u1',
+        actorId: 'staff-1',
+        decision: 'close',
+        shopName: 'Ana Shoes',
+        reason: null,
+      });
+
+      expect(pushQueue.enqueue).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Your shop is closed',
+          body: expect.stringContaining('apply to sell again any time'),
+          data: { type: NotificationType.SELLER_CLOSED },
+        }),
+      );
+    });
+
+    it('tells them why the shop stays open', async () => {
+      await service().onSellerCloseDeclined({
+        userId: 'u1',
+        actorId: 'staff-1',
+        shopName: 'Ana Shoes',
+        reason: 'Finish your open orders first.',
+      });
+
+      expect(pushQueue.enqueue).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Your shop stays open for now',
+          body: 'Finish your open orders first.',
+          data: { type: NotificationType.SELLER_CLOSE_DECLINED },
         }),
       );
     });

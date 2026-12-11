@@ -4,6 +4,8 @@ import { AccountController } from './account.controller';
 import { AccountPasswordService } from './account-password.service';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
+import { DevicesController } from './devices.controller';
+import { DevicesService } from './devices.service';
 import { FirebaseIdentityVerifier, IdentityVerifier } from './identity/firebase-identity.verifier';
 import { IdentitySignInService } from './identity/identity-sign-in.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
@@ -13,10 +15,11 @@ import { WebAuthController } from './web-auth.controller';
 
 @Module({
   imports: [JwtModule.register({})], // secret/expiresIn passed per-call - see auth.service.ts
-  controllers: [AuthController, WebAuthController, AccountController],
+  controllers: [AuthController, WebAuthController, AccountController, DevicesController],
   providers: [
     AuthService,
     AccountPasswordService,
+    DevicesService,
     IdentitySignInService,
     { provide: IdentityVerifier, useClass: FirebaseIdentityVerifier },
     JwtAuthGuard,

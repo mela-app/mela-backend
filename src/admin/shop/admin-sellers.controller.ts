@@ -104,6 +104,30 @@ export class AdminSellersController {
     return this.sellers.decide(admin, userId, 'revoke', dto.reason);
   }
 
+  // The seller asked to stop selling: close the shop (no penalty)...
+  @Post(':userId/close')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AdminPermission.MANAGE_SHOP)
+  close(
+    @CurrentAdmin() admin: AdminPrincipal,
+    @Param('userId', ParseUUIDPipe) userId: string,
+    @Body() _dto: SellerDecisionDto,
+  ) {
+    return this.sellers.decide(admin, userId, 'close', undefined);
+  }
+
+  // ...or keep it open, saying why.
+  @Post(':userId/close/decline')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermission(AdminPermission.MANAGE_SHOP)
+  declineClose(
+    @CurrentAdmin() admin: AdminPrincipal,
+    @Param('userId', ParseUUIDPipe) userId: string,
+    @Body() dto: SellerDecisionWithReasonDto,
+  ) {
+    return this.sellers.declineClose(admin, userId, dto.reason);
+  }
+
   @Patch(':userId/limit')
   @RequirePermission(AdminPermission.MANAGE_SHOP)
   setLimit(

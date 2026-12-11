@@ -1,7 +1,13 @@
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { changesBetween } from '../common/events/audit-changes';
 import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
-import { GuestRequestInitiator, NotificationType, Prisma, StreamVisibility } from '@prisma/client';
+import {
+  GuestRequestInitiator,
+  NotificationType,
+  Prisma,
+  SessionPlatform,
+  StreamVisibility,
+} from '@prisma/client';
 import {
   AccountCredentialChangedPayload,
   DirectMessageSentPayload,
@@ -11,6 +17,7 @@ import {
   HostingRestrictedPayload,
   HostingRestrictionLiftedPayload,
   SellerDecidedPayload,
+  SellerCloseDeclinedPayload,
   ProductModeratedPayload,
   ModeratorGrantedPayload,
   NotificationCreatedPayload,
@@ -21,6 +28,7 @@ import {
   UserFollowedPayload,
   ViewerJoinedLivePayload,
   ActivityRecordedPayload,
+  UserLoggedInPayload,
 } from '../common/events/domain-events';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { RedisService } from '../common/redis/redis.service';
@@ -118,6 +126,7 @@ const SETTING_KEY_BY_TYPE: Record<NotificationType, keyof SettingsView | null> =
   GUEST_INVITE: 'pushGuestInvite',
   PASSWORD_ADDED: null,
   PASSWORD_CHANGED: null,
+  NEW_SIGN_IN: null,
   REPORT_ACTIONED: null,
   REPORT_DISMISSED: null,
   SCHEDULED_LIVE_SOON: 'pushStreamStarted',
@@ -130,6 +139,8 @@ const SETTING_KEY_BY_TYPE: Record<NotificationType, keyof SettingsView | null> =
   SELLER_PAUSED: null,
   SELLER_RESUMED: null,
   SELLER_REVOKED: null,
+  SELLER_CLOSED: null,
+  SELLER_CLOSE_DECLINED: null,
   PRODUCT_HIDDEN: null,
   PRODUCT_UNHIDDEN: null,
   PRODUCT_REMOVED: null,
@@ -482,6 +493,36 @@ export class NotificationsService {
     });
   }
 
+  // Someone signed in on another device while this account was already signed
+  // in somewhere: the other devices hear of it (the new one has no push token
+  // yet), so a sign-in nobody here made gets seen - and removed in Settings ›
+  // Devices. Not for the first device, nor after a password reset (which
+  // signed everything else out and has its own notice).
+  @OnEvent(DomainEvents.UserLoggedIn, { async: true })
+  async onLoggedIn(payload: UserLoggedInPayload): Promise<void> {
+    try {
+      const devices = await this.prisma.userSession.count({ where: { userId: payload.userId } });
+      if (devices < 2) return;
+      const where = {
+        [SessionPlatform.ANDROID]: 'on an Android phone',
+        [SessionPlatform.IOS]: 'on an iPhone',
+        [SessionPlatform.WEB]: 'in a web browser',
+        [SessionPlatform.UNKNOWN]: 'on another device',
+      }[payload.platform];
+      await this.fanOut([payload.userId], {
+        type: NotificationType.NEW_SIGN_IN,
+        actorId: null,
+        streamId: null,
+        title: 'New sign-in to your account',
+        body: `Someone signed in ${where}. Not you? Remove it in Settings › Devices and change your password.`,
+        actor: null,
+        streamTitle: null,
+      });
+    } catch (error) {
+      this.logger.warn(`New sign-in notice not sent: ${error}`);
+    }
+  }
+
   // Without what was reported: the notice shouldn't show it again.
   @OnEvent(DomainEvents.ReportCaseResolved)
   async onReportResolved(payload: ReportCaseResolvedPayload): Promise<void> {
@@ -557,7 +598,23 @@ export class NotificationsService {
         title: "You're no longer a seller on Mela",
         body: reason,
       },
+      close: {
+        type: NotificationType.SELLER_CLOSED,
+        title: 'Your shop is closed',
+        body: `${payload.shopName} is closed, as you asked. You can apply to sell again any time.`,
+      },
     }[payload.decision];
+    await this.hostingNotice(payload.userId, notice.type, notice);
+  }
+
+  // Staff kept the shop open after the seller asked to stop selling - why.
+  @OnEvent(DomainEvents.SellerCloseDeclined)
+  async onSellerCloseDeclined(payload: SellerCloseDeclinedPayload): Promise<void> {
+    const notice = {
+      type: NotificationType.SELLER_CLOSE_DECLINED,
+      title: 'Your shop stays open for now',
+      body: payload.reason,
+    };
     await this.hostingNotice(payload.userId, notice.type, notice);
   }
 

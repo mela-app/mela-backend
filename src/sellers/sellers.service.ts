@@ -15,6 +15,9 @@ import {
   DomainEvents,
   SellerAppliedPayload,
   SellerDecidedPayload,
+  SellerCloseRequestedPayload,
+  SellerCloseWithdrawnPayload,
+  SellerCloseDeclinedPayload,
   SellerLimitChangedPayload,
   SellerUpdatedPayload,
 } from '../common/events/domain-events';
@@ -53,6 +56,8 @@ const SELLER_SELECT = {
   approvedAt: true,
   decidedAt: true,
   decisionReason: true,
+  closeRequestedAt: true,
+  closeReason: true,
   createdAt: true,
   updatedAt: true,
 } as const;
@@ -75,8 +80,11 @@ export interface StaffActor {
   id: string;
 }
 
-/** Which sellers a staff list shows. */
-export type SellerFilter = SellerStatus | 'ALL';
+/** Which sellers a staff list shows: CLOSE_REQUESTED - sellers waiting to stop selling. */
+export type SellerFilter = SellerStatus | 'ALL' | 'CLOSE_REQUESTED';
+
+// Whose shop can ask to stop selling: selling, or paused by staff.
+const CLOSABLE: SellerStatus[] = [SellerStatus.APPROVED, SellerStatus.PAUSED];
 
 /**
  * Who may sell on Mela (docs/features/shop.md): anyone applies, staff approve
@@ -232,7 +240,7 @@ export class SellersService {
       select: SELLER_SELECT,
     });
     if (!current) throw new NotFoundException("You haven't applied to sell");
-    if (current.status === SellerStatus.REJECTED || current.status === SellerStatus.REVOKED) {
+    if (!isEditable(current.status)) {
       throw new ConflictException({
         message: 'Send a new application instead.',
         code: 'SELLER_NOT_EDITABLE',
@@ -267,16 +275,73 @@ export class SellersService {
     return this.mine(userId, now);
   }
 
+  /**
+   * The seller asks to stop selling (they want to use Mela to buy, say).
+   * Staff approve it - the shop closes, with no penalty - or keep it open
+   * and say why. Until then nothing changes, and they can take it back.
+   */
+  async requestClose(userId: string, reason: string | undefined, now: Date = new Date()) {
+    const text = reason?.trim() || null;
+    const current = await this.prisma.sellerProfile.findUnique({
+      where: { userId },
+      select: { status: true, shopName: true, closeRequestedAt: true },
+    });
+    if (!current || !CLOSABLE.includes(current.status)) {
+      throw new ConflictException({
+        message: "You don't have a shop to close.",
+        code: 'SELLER_NOT_CLOSABLE',
+      });
+    }
+    if (current.closeRequestedAt) return this.mine(userId, now);
+    const { count } = await this.prisma.sellerProfile.updateMany({
+      where: { userId, status: { in: CLOSABLE }, closeRequestedAt: null },
+      data: { closeRequestedAt: now, closeReason: text },
+    });
+    if (count > 0) {
+      this.events.emit(DomainEvents.SellerCloseRequested, {
+        userId,
+        shopName: current.shopName,
+        reason: text,
+      } satisfies SellerCloseRequestedPayload);
+    }
+    return this.mine(userId, now);
+  }
+
+  /** The seller changed their mind before staff answered. */
+  async withdrawClose(userId: string, now: Date = new Date()) {
+    const current = await this.prisma.sellerProfile.findUnique({
+      where: { userId },
+      select: { shopName: true },
+    });
+    if (!current) throw new NotFoundException("You haven't applied to sell");
+    const { count } = await this.prisma.sellerProfile.updateMany({
+      where: { userId, closeRequestedAt: { not: null } },
+      data: { closeRequestedAt: null, closeReason: null },
+    });
+    if (count > 0) {
+      this.events.emit(DomainEvents.SellerCloseWithdrawn, {
+        userId,
+        shopName: current.shopName,
+      } satisfies SellerCloseWithdrawnPayload);
+    }
+    return this.mine(userId, now);
+  }
+
   // --- Staff (the admin console) ---------------------------------------------------
 
   /** A page of sellers and applications, and how many there are in each status. */
   async list(query: PageQueryDto & { status?: SellerFilter; q?: string }) {
     const q = query.q?.trim();
-    const status = query.status && query.status !== 'ALL' ? query.status : undefined;
+    const closeRequested = query.status === 'CLOSE_REQUESTED';
+    const status: SellerStatus | undefined =
+      query.status && query.status !== 'ALL' && query.status !== 'CLOSE_REQUESTED'
+        ? query.status
+        : undefined;
     // A phone typed the local way (0911 22 33 44) finds it as stored (+251911223344).
     const phone = q ? (normalizePhone(q) ?? q.replace(/[\s\-().]/g, '')) : '';
     const where: Prisma.SellerProfileWhereInput = {
       ...(status ? { status } : {}),
+      ...(closeRequested ? { closeRequestedAt: { not: null } } : {}),
       ...(q
         ? {
             OR: [
@@ -289,19 +354,22 @@ export class SellersService {
           }
         : {}),
     };
-    const [rows, total, byStatus] = await Promise.all([
+    const [rows, total, byStatus, closeRequests] = await Promise.all([
       this.prisma.sellerProfile.findMany({
         where,
         // Waiting applications oldest first (first come, first served); the rest newest first.
         orderBy:
           status === SellerStatus.PENDING
             ? [{ appliedAt: 'asc' }]
-            : [{ updatedAt: 'desc' }, { userId: 'asc' }],
+            : closeRequested
+              ? [{ closeRequestedAt: 'asc' }]
+              : [{ updatedAt: 'desc' }, { userId: 'asc' }],
         select: { ...SELLER_SELECT, user: { select: PERSON } },
         ...pageArgs(query),
       }),
       this.prisma.sellerProfile.count({ where }),
       this.prisma.sellerProfile.groupBy({ by: ['status'], _count: { _all: true } }),
+      this.prisma.sellerProfile.count({ where: { closeRequestedAt: { not: null } } }),
     ]);
     const counts = Object.fromEntries(
       Object.values(SellerStatus).map((value) => [value, 0]),
@@ -313,7 +381,7 @@ export class SellersService {
         total,
         query,
       ),
-      counts,
+      counts: { ...counts, CLOSE_REQUESTED: closeRequests },
     };
   }
 
@@ -394,22 +462,36 @@ export class SellersService {
     }
     const current = await this.prisma.sellerProfile.findUnique({
       where: { userId },
-      select: { status: true, shopName: true, approvedAt: true },
+      select: { status: true, shopName: true, approvedAt: true, closeRequestedAt: true },
     });
     if (!current) throw new NotFoundException('No seller application from this account');
 
     const transition = SELLER_TRANSITIONS[decision];
+    const ends = decision === 'close' || decision === 'revoke';
     const updated = await this.prisma.sellerProfile.updateMany({
       // The status it was checked in - two staff acting at once can't both go through.
-      where: { userId, status: { in: [...transition.from] } },
+      where: {
+        userId,
+        status: { in: [...transition.from] },
+        // Closing is the seller's own request, never staff's idea.
+        ...(decision === 'close' ? { closeRequestedAt: { not: null } } : {}),
+      },
       data: {
         status: transition.to,
         decidedAt: now,
         decidedById: staff.id,
         decisionReason: decisionNeedsReason(decision) ? text : null,
         ...(decision === 'approve' ? { approvedAt: current.approvedAt ?? now } : {}),
+        // A shop that's closed or revoked has nothing left to ask.
+        ...(ends ? { closeRequestedAt: null, closeReason: null } : {}),
       },
     });
+    if (updated.count === 0 && decision === 'close' && !current.closeRequestedAt) {
+      throw new ConflictException({
+        message: "This seller hasn't asked to stop selling. Reload to see it.",
+        code: 'NO_CLOSE_REQUEST',
+      });
+    }
     if (updated.count === 0) {
       throw new ConflictException({
         message: `This can't be done now: the shop is ${current.status.toLowerCase()}. Reload to see it.`,
@@ -424,6 +506,34 @@ export class SellersService {
       shopName: current.shopName,
       reason: decisionNeedsReason(decision) ? text : null,
     } satisfies SellerDecidedPayload);
+    return this.detail(userId);
+  }
+
+  /** Staff keep the shop open after all - the seller reads why. */
+  async declineClose(staff: StaffActor, userId: string, reason: string) {
+    const text = reason.trim();
+    if (!text) throw new BadRequestException('Write the reason the seller will read');
+    const current = await this.prisma.sellerProfile.findUnique({
+      where: { userId },
+      select: { shopName: true },
+    });
+    if (!current) throw new NotFoundException('No seller application from this account');
+    const { count } = await this.prisma.sellerProfile.updateMany({
+      where: { userId, closeRequestedAt: { not: null } },
+      data: { closeRequestedAt: null, closeReason: null },
+    });
+    if (count === 0) {
+      throw new ConflictException({
+        message: "This seller hasn't asked to stop selling. Reload to see it.",
+        code: 'NO_CLOSE_REQUEST',
+      });
+    }
+    this.events.emit(DomainEvents.SellerCloseDeclined, {
+      userId,
+      actorId: staff.id,
+      shopName: current.shopName,
+      reason: text,
+    } satisfies SellerCloseDeclinedPayload);
     return this.detail(userId);
   }
 
@@ -466,12 +576,18 @@ export class SellersService {
       decidedAt: row.decidedAt,
       // Why it was rejected, paused or revoked - for the person's eyes.
       decisionReason: row.decisionReason,
-      // When they may apply again (rejected or revoked); null: now.
+      // When they may apply again (rejected, revoked or closed); null: now.
       applyOpensAt:
-        row.status === SellerStatus.REJECTED || row.status === SellerStatus.REVOKED
+        row.status === SellerStatus.REJECTED ||
+        row.status === SellerStatus.REVOKED ||
+        row.status === SellerStatus.CLOSED
           ? (applyOpensAt(row) ?? now)
           : null,
-      editable: row.status !== SellerStatus.REJECTED && row.status !== SellerStatus.REVOKED,
+      editable: isEditable(row.status),
+      // They asked to stop selling and staff haven't answered yet.
+      closeRequestedAt: row.closeRequestedAt,
+      closeReason: row.closeReason,
+      canRequestClose: CLOSABLE.includes(row.status) && row.closeRequestedAt === null,
     };
   }
 
@@ -546,4 +662,13 @@ export class SellersService {
       code: 'SELLER_CHANGED',
     });
   }
+}
+
+// Their details can change while applying, selling or paused - not once it's over.
+function isEditable(status: SellerStatus): boolean {
+  return (
+    status !== SellerStatus.REJECTED &&
+    status !== SellerStatus.REVOKED &&
+    status !== SellerStatus.CLOSED
+  );
 }

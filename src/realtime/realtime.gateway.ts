@@ -68,6 +68,7 @@ import {
   StreamLockedPayload,
   StreamUnlockedPayload,
   UserSessionsRevokedPayload,
+  UserDevicesRemovedPayload,
   UserSuspendedPayload,
 } from '../common/events/domain-events';
 import { boardOf, LiveBoard } from '../live-board/live-board.service';
@@ -106,6 +107,8 @@ const WATCH_ONLY_EVENTS = new Set(['stream:watch', 'stream:leave']);
 
 interface SocketData {
   userId: string;
+  // The signed-in device (session) it belongs to - none for the share page's player.
+  sessionId?: string;
   viewingStreamId?: string;
   hostingStreamId?: string;
   // Set for the share page's player without an account: the one live its ticket is for.
@@ -243,6 +246,8 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     }
     // Private channel: forced sign-out now, notifications and moderator grants later.
     void socket.join(userRoom(socket.data.userId));
+    // One device's own channel: signing just that device out closes it.
+    if (socket.data.sessionId) void socket.join(sessionRoom(socket.data.sessionId));
     void this.refreshPresence(socket.data.userId);
   }
 
@@ -644,6 +649,14 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     this.server.in(userRoom(payload.userId)).disconnectSockets(true);
   }
 
+  // The person signed some of their devices out (Settings › Devices): only those
+  // close; reconnecting fails the handshake, so the app goes back to sign-in.
+  @OnEvent(DomainEvents.UserDevicesRemoved)
+  handleUserDevicesRemoved(payload: UserDevicesRemovedPayload) {
+    if (payload.sessionIds.length === 0) return;
+    this.server.in(payload.sessionIds.map(sessionRoom)).disconnectSockets(true);
+  }
+
   // The email's owner took over an account they never made: whoever did is out.
   @OnEvent(DomainEvents.AccountIdentityLinked)
   handleAccountIdentityLinked(payload: AccountIdentityLinkedPayload) {
@@ -763,6 +776,9 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
   @OnEvent(DomainEvents.SellerDecided)
   @OnEvent(DomainEvents.SellerApplied)
   @OnEvent(DomainEvents.SellerUpdated)
+  @OnEvent(DomainEvents.SellerCloseRequested)
+  @OnEvent(DomainEvents.SellerCloseWithdrawn)
+  @OnEvent(DomainEvents.SellerCloseDeclined)
   handleSellerDecided(payload: { userId: string }) {
     this.server.to(userRoom(payload.userId)).emit('seller:changed', {});
   }
@@ -1079,6 +1095,7 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       throw new Error('Session ended');
     }
     socket.data.userId = claims.sub;
+    socket.data.sessionId = claims.sid;
   }
 
   private async announceHostAway(streamId: string, away: boolean): Promise<void> {
@@ -1269,6 +1286,7 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
 
 const streamRoom = (streamId: string) => `stream:${streamId}`;
 const userRoom = (userId: string) => `user:${userId}`;
+const sessionRoom = (sessionId: string) => `session:${sessionId}`;
 const PRESENCE_ROOM_PREFIX = 'presence:';
 // Everyone whose open conversation is with [userId] - told when they come and go.
 const presenceRoom = (userId: string) => `${PRESENCE_ROOM_PREFIX}${userId}`;

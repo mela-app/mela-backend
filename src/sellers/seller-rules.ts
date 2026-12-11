@@ -68,13 +68,15 @@ export function productLimitOf(seller: { plan: SellerPlan; productLimit: number 
 
 /**
  * When the person may send a new application: now (null) when they never
- * applied; a date after a rejection or a revoke; never (undefined) while one
- * is waiting or they already sell.
+ * applied or closed their shop themselves; a date after a rejection or a
+ * revoke; never (undefined) while one is waiting or they already sell.
  */
 export function applyOpensAt(
   seller: { status: SellerStatus; decidedAt: Date | null } | null,
 ): Date | null | undefined {
   if (!seller) return null;
+  // Stopped at their own request: no penalty.
+  if (seller.status === SellerStatus.CLOSED) return null;
   const days =
     seller.status === SellerStatus.REJECTED
       ? REAPPLY_AFTER_REJECTION_DAYS
@@ -118,6 +120,8 @@ export const SELLER_TRANSITIONS = {
   pause: { from: [SellerStatus.APPROVED], to: SellerStatus.PAUSED },
   resume: { from: [SellerStatus.PAUSED], to: SellerStatus.APPROVED },
   revoke: { from: [SellerStatus.APPROVED, SellerStatus.PAUSED], to: SellerStatus.REVOKED },
+  // Only when the seller asked to stop selling (closeRequestedAt) - SellersService.decide.
+  close: { from: [SellerStatus.APPROVED, SellerStatus.PAUSED], to: SellerStatus.CLOSED },
 } as const satisfies Record<string, { from: readonly SellerStatus[]; to: SellerStatus }>;
 
 export type SellerDecision = keyof typeof SELLER_TRANSITIONS;

@@ -71,6 +71,8 @@ describe('SellersService', () => {
     approvedAt: now,
     decidedAt: now,
     decisionReason: null,
+    closeRequestedAt: null,
+    closeReason: null,
     createdAt: now,
     updatedAt: now,
     ...overrides,
@@ -467,6 +469,191 @@ describe('SellersService', () => {
         REJECTED: 0,
         PAUSED: 0,
         REVOKED: 0,
+        CLOSED: 0,
+        CLOSE_REQUESTED: 0,
+      });
+    });
+
+    it('lists sellers waiting to stop selling, longest waiting first', async () => {
+      prisma.sellerProfile.count.mockResolvedValue(2);
+
+      const page = await service().list({ page: 1, pageSize: 25, status: 'CLOSE_REQUESTED' });
+
+      expect(prisma.sellerProfile.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { closeRequestedAt: { not: null } },
+          orderBy: [{ closeRequestedAt: 'asc' }],
+        }),
+      );
+      expect(page.counts.CLOSE_REQUESTED).toBe(2);
+    });
+  });
+
+  describe('stopping selling', () => {
+    const detailRow = (overrides: Partial<Record<string, unknown>> = {}) => ({
+      ...row(overrides),
+      user: { id: 'u1', username: 'ana', displayName: 'Ana', avatarUrl: null },
+      decidedBy: null,
+    });
+
+    it('takes the request, with their reason, and tells staff through the audit log', async () => {
+      prisma.sellerProfile.findUnique
+        .mockResolvedValueOnce({
+          status: SellerStatus.APPROVED,
+          shopName: 'Ana Shoes',
+          closeRequestedAt: null,
+        })
+        .mockResolvedValueOnce(row({ closeRequestedAt: now, closeReason: 'I want to buy now' }));
+      prisma.sellerProfile.updateMany.mockResolvedValueOnce({ count: 1 });
+
+      const result = await service().requestClose('u1', '  I want to buy now ', now);
+
+      expect(prisma.sellerProfile.updateMany).toHaveBeenCalledWith({
+        where: {
+          userId: 'u1',
+          status: { in: [SellerStatus.APPROVED, SellerStatus.PAUSED] },
+          closeRequestedAt: null,
+        },
+        data: { closeRequestedAt: now, closeReason: 'I want to buy now' },
+      });
+      expect(events.emit).toHaveBeenCalledWith(DomainEvents.SellerCloseRequested, {
+        userId: 'u1',
+        shopName: 'Ana Shoes',
+        reason: 'I want to buy now',
+      });
+      expect(result.seller).toMatchObject({
+        closeRequestedAt: now,
+        closeReason: 'I want to buy now',
+        canRequestClose: false,
+      });
+    });
+
+    it('asking twice changes nothing', async () => {
+      prisma.sellerProfile.findUnique
+        .mockResolvedValueOnce({
+          status: SellerStatus.APPROVED,
+          shopName: 'Ana Shoes',
+          closeRequestedAt: now,
+        })
+        .mockResolvedValueOnce(row({ closeRequestedAt: now }));
+
+      await service().requestClose('u1', undefined, now);
+
+      expect(prisma.sellerProfile.updateMany).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('refuses someone with no shop to close', async () => {
+      prisma.sellerProfile.findUnique.mockResolvedValueOnce({
+        status: SellerStatus.PENDING,
+        shopName: 'Ana Shoes',
+        closeRequestedAt: null,
+      });
+
+      await expect(service().requestClose('u1', undefined, now)).rejects.toMatchObject({
+        response: { code: 'SELLER_NOT_CLOSABLE' },
+      });
+    });
+
+    it('lets the seller take it back before staff answer', async () => {
+      prisma.sellerProfile.findUnique
+        .mockResolvedValueOnce({ shopName: 'Ana Shoes' })
+        .mockResolvedValueOnce(row());
+      prisma.sellerProfile.updateMany.mockResolvedValueOnce({ count: 1 });
+
+      const result = await service().withdrawClose('u1', now);
+
+      expect(prisma.sellerProfile.updateMany).toHaveBeenCalledWith({
+        where: { userId: 'u1', closeRequestedAt: { not: null } },
+        data: { closeRequestedAt: null, closeReason: null },
+      });
+      expect(events.emit).toHaveBeenCalledWith(DomainEvents.SellerCloseWithdrawn, {
+        userId: 'u1',
+        shopName: 'Ana Shoes',
+      });
+      expect(result.seller?.canRequestClose).toBe(true);
+    });
+
+    it('staff close the shop only on request, clearing it, with no reason needed', async () => {
+      prisma.sellerProfile.findUnique
+        .mockResolvedValueOnce({
+          status: SellerStatus.APPROVED,
+          shopName: 'Ana Shoes',
+          approvedAt: now,
+          closeRequestedAt: now,
+        })
+        .mockResolvedValueOnce(detailRow({ status: SellerStatus.CLOSED }));
+      prisma.sellerProfile.updateMany.mockResolvedValueOnce({ count: 1 });
+
+      await service().decide(staff, 'u1', 'close', undefined, now);
+
+      expect(prisma.sellerProfile.updateMany).toHaveBeenCalledWith({
+        where: {
+          userId: 'u1',
+          status: { in: [SellerStatus.APPROVED, SellerStatus.PAUSED] },
+          closeRequestedAt: { not: null },
+        },
+        data: {
+          status: SellerStatus.CLOSED,
+          decidedAt: now,
+          decidedById: 'staff-1',
+          decisionReason: null,
+          closeRequestedAt: null,
+          closeReason: null,
+        },
+      });
+      expect(events.emit).toHaveBeenCalledWith(DomainEvents.SellerDecided, {
+        userId: 'u1',
+        actorId: 'staff-1',
+        decision: 'close',
+        shopName: 'Ana Shoes',
+        reason: null,
+      });
+    });
+
+    it("refuses to close a shop whose seller didn't ask", async () => {
+      prisma.sellerProfile.findUnique.mockResolvedValueOnce({
+        status: SellerStatus.APPROVED,
+        shopName: 'Ana Shoes',
+        approvedAt: now,
+        closeRequestedAt: null,
+      });
+      prisma.sellerProfile.updateMany.mockResolvedValueOnce({ count: 0 });
+
+      await expect(service().decide(staff, 'u1', 'close', undefined, now)).rejects.toMatchObject({
+        response: { code: 'NO_CLOSE_REQUEST' },
+      });
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('keeps the shop open with the reason the seller reads', async () => {
+      prisma.sellerProfile.findUnique
+        .mockResolvedValueOnce({ shopName: 'Ana Shoes' })
+        .mockResolvedValueOnce(detailRow());
+      prisma.sellerProfile.updateMany.mockResolvedValueOnce({ count: 1 });
+
+      await service().declineClose(staff, 'u1', ' You have an order to finish first ');
+
+      expect(events.emit).toHaveBeenCalledWith(DomainEvents.SellerCloseDeclined, {
+        userId: 'u1',
+        actorId: 'staff-1',
+        shopName: 'Ana Shoes',
+        reason: 'You have an order to finish first',
+      });
+    });
+
+    it('a closed seller may apply again at once, and edits nothing meanwhile', async () => {
+      prisma.sellerProfile.findUnique.mockResolvedValueOnce(
+        row({ status: SellerStatus.CLOSED, decidedAt: now }),
+      );
+
+      const result = await service().mine('u1', now);
+
+      expect(result.canApply).toBe(true);
+      expect(result.seller).toMatchObject({
+        applyOpensAt: now,
+        editable: false,
+        canRequestClose: false,
       });
     });
   });

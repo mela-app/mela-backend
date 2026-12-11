@@ -96,9 +96,18 @@ export class ApplySellerDto {
   policyVersion!: string;
 }
 
+/** Asking to stop selling: optionally, why. */
+export class RequestCloseDto {
+  @IsOptional()
+  @Transform(trim)
+  @IsString()
+  @MaxLength(DECISION_REASON_MAX)
+  reason?: string;
+}
+
 // --- Staff (the console) -----------------------------------------------------------
 
-const FILTERS: SellerFilter[] = [...Object.values(SellerStatus), 'ALL'];
+const FILTERS: SellerFilter[] = [...Object.values(SellerStatus), 'ALL', 'CLOSE_REQUESTED'];
 
 export class ListSellersQueryDto extends PageQueryDto {
   @IsOptional()

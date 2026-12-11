@@ -1694,6 +1694,20 @@ describe('RealtimeGateway', () => {
       expect(disconnectSockets).toHaveBeenCalledWith(true);
     });
 
+    it('closes only the devices the person signed out, not their others', () => {
+      const disconnectSockets = jest.fn();
+      server.in.mockReturnValueOnce({ socketsLeave: jest.fn(), disconnectSockets });
+
+      makeGateway().handleUserDevicesRemoved({
+        userId: 'user-1',
+        sessionIds: ['s-1', 's-2'],
+        everywhereElse: true,
+      });
+
+      expect(server.in).toHaveBeenCalledWith(['session:s-1', 'session:s-2']);
+      expect(disconnectSockets).toHaveBeenCalledWith(true);
+    });
+
     it('counts the devices an alert would reach, on every API instance', async () => {
       const gateway = makeGateway();
       const rooms: Record<string, Set<string>> = { [`stream:${LIVE}`]: new Set(['a', 'b']) };

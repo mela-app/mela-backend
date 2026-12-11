@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
@@ -12,13 +13,14 @@ import { Throttle } from '@nestjs/throttler';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
-import { ApplySellerDto, UpdateShopDto } from './dto/seller.dto';
+import { ApplySellerDto, RequestCloseDto, UpdateShopDto } from './dto/seller.dto';
 import { SellersService } from './sellers.service';
 
 /**
  * The person's own shop (docs/features/shop.md):
  * `GET /v1/me/seller` - their application or shop, and whether they may apply;
- * `POST apply` - send an application; `PATCH` - change the shop's details.
+ * `POST apply` - send an application; `PATCH` - change the shop's details;
+ * `POST close` - ask staff to stop selling, `DELETE close` - take it back.
  */
 @Controller('me/seller')
 @UseGuards(JwtAuthGuard)
@@ -41,6 +43,19 @@ export class MySellerController {
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   update(@CurrentUser() user: AuthenticatedUser, @Body() dto: UpdateShopDto) {
     return this.sellers.updateMine(user.id, dto);
+  }
+
+  @Post('close')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  requestClose(@CurrentUser() user: AuthenticatedUser, @Body() dto: RequestCloseDto) {
+    return this.sellers.requestClose(user.id, dto.reason);
+  }
+
+  @Delete('close')
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  withdrawClose(@CurrentUser() user: AuthenticatedUser) {
+    return this.sellers.withdrawClose(user.id);
   }
 }
 
