@@ -14,6 +14,7 @@ import {
   ModeratorCapability,
   Prisma,
   RoomBanScope,
+  SellerStatus,
   Stream,
   StreamEndReason,
   StreamGuestStatus,
@@ -59,6 +60,7 @@ import { WatchTicketService } from '../auth/watch-ticket.service';
 import { chatPreviewText } from '../chat/chat-images';
 import { CreateStreamDto } from './dto/create-stream.dto';
 import { ListStreamsQueryDto } from './dto/list-streams.dto';
+import { SHOWCASE_COLUMNS } from '../showcase/showcase-view';
 
 // Who someone is in a live: the host, a viewer, a guest.
 const PARTICIPANT_SELECT = {
@@ -79,7 +81,8 @@ const STREAM_LIST_SELECT = {
   endedAt: true,
   thumbnailUrl: true,
   visibility: true,
-  host: HOST_PUBLIC_SELECT,
+  // Whether the host sells, for the 🛍 mark on their live (docs/features/shop.md).
+  host: { select: { ...PARTICIPANT_SELECT, sellerProfile: { select: { status: true } } } },
 } as const;
 
 const STREAM_DETAIL_SELECT = {
@@ -311,12 +314,14 @@ export class StreamsService {
     ]);
     const now = new Date();
     const ranked = lives
-      .map((live) => {
+      .map(({ host: { sellerProfile, ...host }, ...live }) => {
         const item = {
           ...live,
+          host,
+          isSeller: sellerProfile?.status === SellerStatus.APPROVED,
           viewerCount: counts.get(live.id) ?? 0,
           paused: paused.has(live.id),
-          featured: featured.has(live.host.id),
+          featured: featured.has(host.id),
         };
         const score = liveScore(
           {
@@ -324,14 +329,14 @@ export class StreamsService {
             likeCount: likes.get(live.id) ?? 0,
             startedAt: live.startedAt,
             paused: item.paused,
-            followsHost: ties?.following.has(live.host.id) ?? false,
-            friendOfHost: ties?.friends.has(live.host.id) ?? false,
+            followsHost: ties?.following.has(host.id) ?? false,
+            friendOfHost: ties?.friends.has(host.id) ?? false,
             categoryAffinity: live.category ? (affinity.get(live.category.toLowerCase()) ?? 0) : 0,
           },
           now,
         );
         // A featured host first, in the team's order - unless paused.
-        const pinned = item.featured && !item.paused ? featured.get(live.host.id)! : null;
+        const pinned = item.featured && !item.paused ? featured.get(host.id)! : null;
         return { item, score, pinned };
       })
       .sort(
@@ -349,6 +354,37 @@ export class StreamsService {
       page: query.page,
       limit: query.limit,
     };
+  }
+
+  /**
+   * Who is live right now that this viewer may watch: host id → live id. The
+   * same rules as the live list (visibility, blocks either way), for marking
+   * products whose seller is live (docs/features/shop.md, phase 3).
+   */
+  async liveHostIds(requesterId?: string): Promise<Map<string, string>> {
+    const [ties, blocked, staff] = await Promise.all([
+      requesterId ? this.viewerTies(requesterId) : null,
+      requesterId ? this.social.blockedEitherWayUserIds(requesterId) : [],
+      this.isStaffWatcher(requesterId),
+    ]);
+    const blockedHostIds = staff ? [] : blocked;
+    const found = await this.prisma.stream.findMany({
+      where: {
+        status: StreamStatus.LIVE,
+        ...(blockedHostIds.length > 0 && { hostId: { notIn: blockedHostIds } }),
+      },
+      select: { id: true, visibility: true, startedAt: true, host: { select: { id: true } } },
+      orderBy: { startedAt: 'desc' },
+      take: MAX_RANKED_LIVES,
+    });
+    const hosts = new Map<string, string>();
+    for (const live of found) {
+      if (hosts.has(live.host.id)) continue;
+      if (staff || canWatchLive(live.visibility, relationTo(live.host.id, requesterId, ties))) {
+        hosts.set(live.host.id, live.id);
+      }
+    }
+    return hosts;
   }
 
   /** Featured hosts and their place, top first; an empty list when it can't be read. */
@@ -542,6 +578,7 @@ export class StreamsService {
         boardText: true,
         boardX: true,
         boardY: true,
+        ...SHOWCASE_COLUMNS,
       },
     });
   }

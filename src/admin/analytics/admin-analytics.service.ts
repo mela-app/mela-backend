@@ -19,6 +19,12 @@ export interface DayRow {
   liveMinutes: number;
   viewerMinutes: number;
   installs: number;
+  // Live shopping (docs/features/shop.md): applications to sell, products
+  // added, buyers' Call/Message taps and "I want this" taps.
+  sellerApplications: number;
+  newProducts: number;
+  contacts: number;
+  wants: number;
 }
 
 export interface CohortRow {
@@ -89,6 +95,10 @@ export class AdminAnalyticsService {
         liveMinutes: sum('liveMinutes'),
         viewerMinutes: sum('viewerMinutes'),
         installs: sum('installs'),
+        sellerApplications: sum('sellerApplications'),
+        newProducts: sum('newProducts'),
+        contacts: sum('contacts'),
+        wants: sum('wants'),
         ...active,
         // How many of the month's users come on a given day.
         stickiness: percent(active.dailyActive, active.monthlyActive),
@@ -126,7 +136,15 @@ export class AdminAnalyticsService {
         (SELECT coalesce(sum(s."viewerMinutes"), 0)::int FROM streams s
           WHERE s."startedAt" >= d AND s."startedAt" < d + interval '1 day') AS "viewerMinutes",
         (SELECT count(*)::int FROM app_installs i
-          WHERE i."installedAt" >= d AND i."installedAt" < d + interval '1 day') AS installs
+          WHERE i."installedAt" >= d AND i."installedAt" < d + interval '1 day') AS installs,
+        (SELECT count(*)::int FROM seller_profiles sp
+          WHERE sp."appliedAt" >= d AND sp."appliedAt" < d + interval '1 day') AS "sellerApplications",
+        (SELECT count(*)::int FROM products p
+          WHERE p."createdAt" >= d AND p."createdAt" < d + interval '1 day') AS "newProducts",
+        (SELECT count(*)::int FROM product_contacts c
+          WHERE c."createdAt" >= d AND c."createdAt" < d + interval '1 day') AS contacts,
+        (SELECT count(*)::int FROM product_wants w
+          WHERE w."createdAt" >= d AND w."createdAt" < d + interval '1 day') AS wants
       FROM generate_series(${from}::timestamp, ${to}::timestamp, interval '1 day') AS d
       ORDER BY d`;
   }

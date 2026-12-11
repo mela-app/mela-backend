@@ -55,6 +55,28 @@ export const AUDIT_ACTIONS = {
   'data.cleared': { category: 'ADMIN', label: 'Removed stored data' },
   'data.reset': { category: 'ADMIN', label: 'Reset all data' },
 
+  // Live shopping (docs/features/shop.md).
+  'seller.applied': { category: 'SHOP', label: 'Applied to sell' },
+  'seller.updated': { category: 'SHOP', label: "Changed their shop's details" },
+  'seller.approved': { category: 'SHOP', label: 'Approved a seller' },
+  'seller.rejected': { category: 'SHOP', label: 'Rejected a seller application' },
+  'seller.paused': { category: 'SHOP', label: "Paused someone's selling" },
+  'seller.resumed': { category: 'SHOP', label: "Gave someone's selling back" },
+  'seller.revoked': { category: 'SHOP', label: 'Revoked a seller' },
+  'seller.limit_changed': { category: 'SHOP', label: "Changed a seller's product limit" },
+  'product.created': { category: 'SHOP', label: 'Added a product' },
+  'product.updated': { category: 'SHOP', label: 'Changed a product' },
+  'product.deleted': { category: 'SHOP', label: 'Deleted a product' },
+  'product.sold_out': { category: 'SHOP', label: 'Marked a product sold out' },
+  'product.back_in_stock': { category: 'SHOP', label: 'Marked a product back in stock' },
+  'product.hidden': { category: 'SHOP', label: 'Hid a product' },
+  'product.unhidden': { category: 'SHOP', label: 'Showed a hidden product again' },
+  'product.removed': { category: 'SHOP', label: 'Removed a product' },
+  'product.shown': { category: 'SHOP', label: 'Showed a product in a live' },
+  'product.unshown': { category: 'SHOP', label: 'Took a product off a live' },
+  'product.wanted': { category: 'SHOP', label: 'Wanted a product in a live' },
+  'product.contacted': { category: 'SHOP', label: 'Contacted a seller about a product' },
+
   'stream.started': { category: 'STREAM', label: 'Went live' },
   'stream.ended': { category: 'STREAM', label: 'Live ended' },
   'stream.layout_changed': { category: 'STREAM', label: 'Changed the live layout' },
@@ -163,6 +185,7 @@ export const AUDIT_ACTIONS = {
 export type AuditAction = keyof typeof AUDIT_ACTIONS;
 
 export const AUDIT_CATEGORY_LABELS: Record<AuditCategory, string> = {
+  SHOP: 'Shop',
   AUTH: 'Sign-in',
   ACCOUNT: 'Account',
   ADMIN: 'User management',
@@ -193,7 +216,9 @@ export type AuditTargetType =
   | 'CAMPAIGN'
   | 'ANNOUNCEMENT'
   // A live a host announced ahead of time.
-  | 'SCHEDULED_LIVE';
+  | 'SCHEDULED_LIVE'
+  // A product in a seller's shop.
+  | 'PRODUCT';
 
 // What entries say instead of a deleted account's name.
 export const DELETED_ACCOUNT_LABEL = 'Deleted account';

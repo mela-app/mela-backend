@@ -31,6 +31,9 @@ import {
   ChatMessagePinnedPayload,
   ChatMessageUnpinnedPayload,
   LiveBoardChangedPayload,
+  LiveShowcaseView,
+  ProductWantedPayload,
+  ShowcaseChangedPayload,
   DataClearedPayload,
   DataResetPayload,
   DirectMessageErasedPayload,
@@ -68,6 +71,8 @@ import {
   UserSuspendedPayload,
 } from '../common/events/domain-events';
 import { boardOf, LiveBoard } from '../live-board/live-board.service';
+import { ShowcaseColumns } from '../showcase/showcase-view';
+import { ShowcaseService } from '../showcase/showcase.service';
 import { LivePresenceService } from '../common/presence/live-presence.service';
 import { KeyedThrottle } from '../common/throttle/keyed-throttle';
 import { ModeratorsService } from '../moderators/moderators.service';
@@ -86,6 +91,8 @@ const VIEWER_COUNT_THROTTLE_MS = 2000;
 const LIKES_THROTTLE_MS = 1000;
 // A busy live's arrivals come out as one "X and N others joined" at a time.
 const ARRIVALS_THROTTLE_MS = 1500;
+// "I want this" counts sent to the seller, per product.
+const WANTS_THROTTLE_MS = 500;
 // A dragged tile's position, about ten times a second - enough to look like it's following a finger.
 const GUEST_MOVE_THROTTLE_MS = 100;
 // "Typing..." is passed on at most this often per pair; the app clears it after a few quiet seconds.
@@ -134,6 +141,9 @@ export interface RoomState {
   moderatorIds: string[];
   // The live's board, for whoever arrives after it went up - null: none.
   board: LiveBoard | null;
+  // The product shown now (null: none), and how many the live has shown (the 🛍 list).
+  showcase: LiveShowcaseView | null;
+  shownCount: number;
 }
 // Only about the joiner themselves - resent on every join, so a reconnect
 // catches up on a mute that started or lifted while they were offline.
@@ -173,6 +183,9 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
   private readonly arrivals = new KeyedThrottle(ARRIVALS_THROTTLE_MS, (streamId) =>
     this.flushArrivals(streamId),
   );
+  private readonly wantCounts = new KeyedThrottle(WANTS_THROTTLE_MS, (key) => this.flushWants(key));
+  // Per live and product: the latest "I want this" count not yet sent to the seller.
+  private readonly pendingWants = new Map<string, ProductWantedPayload>();
   // Per live: the latest arrival not yet announced, and how many more came with them.
   private readonly pendingArrivals = new Map<string, { userId: string; others: number }>();
   // Who this node last said was online - so an unchanged state isn't announced again.
@@ -205,6 +218,7 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     private readonly recordingPermissions: RecordingPermissionsService,
     private readonly social: SocialService,
     private readonly activityStatus: ActivityStatusService,
+    private readonly showcase: ShowcaseService,
   ) {}
 
   // Middleware runs before a connection is accepted, so no event can arrive
@@ -584,6 +598,36 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       .emit('stream:board', { streamId: payload.streamId, board: payload.board });
   }
 
+  // The product shown in the live changed - everyone in it, the web player too.
+  @OnEvent(DomainEvents.ShowcaseChanged)
+  handleShowcaseChanged(payload: ShowcaseChangedPayload) {
+    this.server.to(streamRoom(payload.streamId)).emit('stream:showcase', {
+      streamId: payload.streamId,
+      showcase: payload.showcase,
+      shownCount: payload.shownCount,
+    });
+  }
+
+  // "I want this" counts reach the seller only, at most a few times a second per product.
+  @OnEvent(DomainEvents.ProductWanted)
+  handleProductWanted(payload: ProductWantedPayload) {
+    const key = `${payload.streamId}:${payload.productId}`;
+    const pending = this.pendingWants.get(key);
+    if (!pending || pending.count < payload.count) this.pendingWants.set(key, payload);
+    this.wantCounts.schedule(key);
+  }
+
+  private flushWants(key: string): void {
+    const wanted = this.pendingWants.get(key);
+    if (!wanted) return;
+    this.pendingWants.delete(key);
+    this.server.to(userRoom(wanted.sellerId)).emit('stream:wants', {
+      streamId: wanted.streamId,
+      productId: wanted.productId,
+      count: wanted.count,
+    });
+  }
+
   @OnEvent(DomainEvents.StreamLayoutChanged)
   handleStreamLayoutChanged(payload: StreamLayoutChangedPayload) {
     this.server.to(streamRoom(payload.streamId)).emit('stream:layout_changed', payload);
@@ -712,6 +756,28 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
   @OnEvent(DomainEvents.HostingAppealAnswered)
   handleHostingAppealAnswered(payload: { userId: string }) {
     this.hostingChanged(payload.userId);
+  }
+
+  // The user's own shop changed (docs/features/shop.md): the app reloads GET /me/seller.
+  // Staff decided, or the person applied or edited on another of their phones.
+  @OnEvent(DomainEvents.SellerDecided)
+  @OnEvent(DomainEvents.SellerApplied)
+  @OnEvent(DomainEvents.SellerUpdated)
+  handleSellerDecided(payload: { userId: string }) {
+    this.server.to(userRoom(payload.userId)).emit('seller:changed', {});
+  }
+
+  @OnEvent(DomainEvents.SellerLimitChanged)
+  handleSellerLimitChanged(payload: { userId: string }) {
+    this.server.to(userRoom(payload.userId)).emit('seller:changed', {});
+  }
+
+  // The seller's products changed - by staff, or by the seller on another
+  // device: an open My shop reloads them.
+  @OnEvent(DomainEvents.ProductModerated)
+  @OnEvent(DomainEvents.ProductChanged)
+  handleProductsChanged(payload: { sellerId: string }) {
+    this.server.to(userRoom(payload.sellerId)).emit('products:changed', {});
   }
 
   private hostingChanged(userId: string) {
@@ -1080,20 +1146,27 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     return socket.data.staffWatcher;
   }
 
-  private async roomState(live: {
-    id: string;
-    layout: StreamLayout;
-    boardText: string | null;
-    boardX: number;
-    boardY: number;
-  }): Promise<RoomState> {
+  private async roomState(
+    live: {
+      id: string;
+      layout: StreamLayout;
+      boardText: string | null;
+      boardX: number;
+      boardY: number;
+    } & ShowcaseColumns,
+  ): Promise<RoomState> {
     const streamId = live.id;
-    const [viewerCount, hostAway, paused, likeCount, moderatorIds] = await Promise.all([
+    const [viewerCount, hostAway, paused, likeCount, moderatorIds, showcase] = await Promise.all([
       this.presence.viewerCount(streamId),
       this.presence.isHostAway(streamId),
       this.presence.isPaused(streamId),
       this.presence.likeCount(streamId),
       this.moderators.listActiveUserIds(streamId),
+      // Shopping is extra: a failure here never keeps anyone out of the live.
+      this.showcase.stateFor(live).catch((error) => {
+        this.logger.warn(`Showcase of ${streamId} unavailable: ${error}`);
+        return { showcase: null, shownCount: 0 };
+      }),
     ]);
     return {
       viewerCount,
@@ -1103,6 +1176,8 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       likeCount,
       moderatorIds,
       board: boardOf(live),
+      showcase: showcase.showcase,
+      shownCount: showcase.shownCount,
     };
   }
 

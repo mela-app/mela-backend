@@ -18,6 +18,7 @@ import {
   ProfileViewer,
   visibilityShownTo,
 } from '../social/profile-visibility';
+import { SellersService } from '../sellers/sellers.service';
 import { SocialService } from '../social/social.service';
 import { canWatchLive } from '../streams/live-audience';
 import { UpdateProfileDto } from './dto/update-profile.dto';
@@ -92,6 +93,7 @@ export class UsersService {
     private readonly social: SocialService,
     @Inject(STORAGE_PROVIDER) private readonly storage: StorageProvider,
     private readonly events: EventEmitter2,
+    private readonly sellers: SellersService,
   ) {}
 
   /**
@@ -120,7 +122,7 @@ export class UsersService {
           showActivityStatus,
         }))(withNameChangeDates({ usernameChangedAt, displayNameChangedAt }))
       : {};
-    const [relationship, liveStream, blockedByOwner, canFollow] = await Promise.all([
+    const [relationship, liveStream, blockedByOwner, canFollow, sellerBadge] = await Promise.all([
       this.social.getRelationshipSummary(id, requesterId),
       this.prisma.stream.findFirst({
         where: { hostId: id, status: StreamStatus.LIVE },
@@ -131,6 +133,8 @@ export class UsersService {
         : Promise.resolve(false),
       // Staff accounts aren't followed by app users: the app shows no Follow, bell or Message.
       this.social.canFollow(id, requesterId),
+      // The Seller badge, and for the owner where their application stands (docs/features/shop.md).
+      this.sellers.profileBadge(id, isSelf),
     ]);
     if (blockedByOwner) {
       throw new NotFoundException('User not found');
@@ -156,6 +160,7 @@ export class UsersService {
       followingCount: canViewProfile ? followingCount : null,
       ...relation,
       canFollow,
+      ...sellerBadge,
       // Someone this viewer blocked can't be watched either, nor a followers'
       // or friends' live by anyone else (docs/features/streams.md).
       liveStreamId:

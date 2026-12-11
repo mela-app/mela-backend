@@ -106,13 +106,14 @@ export class AdminStreamsService {
         channelName: true,
         lockedReason: true,
         lockedBy: PERSON_SELECT,
+        showcaseProductId: true,
         _count: { select: { chatMessages: true, roomBans: true } },
       },
     });
     if (!stream) throw new NotFoundException('Stream not found');
 
     const isLive = stream.status === StreamStatus.LIVE;
-    const [live, deletedMessages, guests, moderators] = await Promise.all([
+    const [live, deletedMessages, guests, moderators, products] = await Promise.all([
       isLive
         ? Promise.all([
             this.presence.viewerCount(streamId),
@@ -145,9 +146,10 @@ export class AdminStreamsService {
           user: PERSON_SELECT,
         },
       }),
+      this.shownProducts(streamId),
     ]);
 
-    const { _count: counts, ...rest } = stream;
+    const { _count: counts, showcaseProductId, ...rest } = stream;
     return {
       ...rest,
       viewerCount: live ? live[0] : null,
@@ -166,7 +168,50 @@ export class AdminStreamsService {
         ...moderator,
         active: moderator.status === ModeratorStatus.ACTIVE,
       })),
+      // Live shopping: what it showed, first shown first; [showing] is up now.
+      products: products.map((product) => ({
+        ...product,
+        showing: isLive && product.id === showcaseProductId,
+      })),
     };
+  }
+
+  // Every product the live showed (docs/features/shop.md), with how many wanted each there.
+  private async shownProducts(streamId: string) {
+    const [rows, wants] = await Promise.all([
+      this.prisma.liveProduct.findMany({
+        where: { streamId },
+        orderBy: { firstShownAt: 'asc' },
+        select: {
+          firstShownAt: true,
+          lastShownAt: true,
+          product: {
+            select: {
+              id: true,
+              title: true,
+              priceMinor: true,
+              currency: true,
+              status: true,
+              hiddenAt: true,
+              photos: { orderBy: { position: 'asc' }, take: 1, select: { url: true } },
+            },
+          },
+        },
+      }),
+      this.prisma.productWant.groupBy({
+        by: ['productId'],
+        where: { streamId },
+        _count: { _all: true },
+      }),
+    ]);
+    const wantCounts = new Map(wants.map((want) => [want.productId, want._count._all]));
+    return rows.map(({ product: { photos, ...product }, firstShownAt, lastShownAt }) => ({
+      ...product,
+      coverUrl: photos[0]?.url ?? null,
+      firstShownAt,
+      lastShownAt,
+      wantCount: wantCounts.get(product.id) ?? 0,
+    }));
   }
 
   /** Newest first, every moderation status - the admin sees what viewers no longer do. */

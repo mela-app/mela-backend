@@ -44,6 +44,7 @@ describe('AdminDataService', () => {
     appRelease: delegate(),
     appCrash: delegate(),
     liveHealthSample: delegate(),
+    productPhoto: delegate(),
     $transaction: jest.fn(),
   };
   const tx = {
@@ -183,6 +184,7 @@ describe('AdminDataService', () => {
     it('removes app users with their lives first, keeping staff and anyone live, and their files', async () => {
       prisma.chatMessage.findMany.mockResolvedValue([{ imageUrl: 'https://media.example/p.jpg' }]);
       prisma.user.findMany.mockResolvedValue([{ avatarUrl: 'https://media.example/a.jpg' }]);
+      prisma.productPhoto.findMany.mockResolvedValue([{ url: 'https://media.example/shoe.jpg' }]);
       prisma.user.deleteMany.mockResolvedValue({ count: 12 });
       const leaving = {
         platformRole: PlatformRole.USER,
@@ -203,7 +205,13 @@ describe('AdminDataService', () => {
       expect(storage.deleteUrls).toHaveBeenCalledWith([
         'https://media.example/p.jpg',
         'https://media.example/a.jpg',
+        'https://media.example/shoe.jpg',
       ]);
+      // Their shops' product photos go with them.
+      expect(prisma.productPhoto.findMany).toHaveBeenCalledWith({
+        where: { product: { seller: { user: leaving } } },
+        select: { url: true },
+      });
     });
 
     it('removes private messages, then the conversations left empty', async () => {
@@ -255,6 +263,7 @@ describe('AdminDataService', () => {
 
     it("empties every table but the admin's own account, and what they chose to keep", async () => {
       prisma.chatMessage.findMany.mockResolvedValue([{ imageUrl: 'https://media.example/p.jpg' }]);
+      prisma.productPhoto.findMany.mockResolvedValue([{ url: 'https://media.example/shoe.jpg' }]);
 
       await expect(service().reset(admin, 'right password 1', ['auditLog'])).resolves.toEqual({
         usersRemoved: 25,
@@ -268,7 +277,15 @@ describe('AdminDataService', () => {
         where: { AND: [{ id: { not: 'admin-1' } }, { avatarUrl: { not: null } }] },
         select: { avatarUrl: true },
       });
-      expect(storage.deleteUrls).toHaveBeenCalledWith(['https://media.example/p.jpg']);
+      expect(storage.deleteUrls).toHaveBeenCalledWith([
+        'https://media.example/p.jpg',
+        'https://media.example/shoe.jpg',
+      ]);
+      // Every product photo: the products table is wiped.
+      expect(prisma.productPhoto.findMany).toHaveBeenCalledWith({
+        where: { product: {} },
+        select: { url: true },
+      });
       expect(bannedPhrases.invalidate).toHaveBeenCalled();
       expect(events.emit).toHaveBeenCalledWith(DomainEvents.DataReset, {
         actorId: 'admin-1',

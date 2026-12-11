@@ -1,6 +1,7 @@
 import type { AuditChanges } from './audit-changes';
 import type {
   AdminPermission,
+  ProductStatus,
   AlertScope,
   AlertSeverity,
   AppPlatform,
@@ -49,6 +50,16 @@ export const DomainEvents = {
   HostingAppealSent: 'hosting.appeal_sent',
   HostingAppealAnswered: 'hosting.appeal_answered',
   HostingReasonSaved: 'hosting.reason_saved',
+  // Live shopping: sellers (docs/features/shop.md).
+  SellerApplied: 'seller.applied',
+  SellerUpdated: 'seller.updated',
+  SellerDecided: 'seller.decided',
+  SellerLimitChanged: 'seller.limit_changed',
+  ProductChanged: 'product.changed',
+  ProductModerated: 'product.moderated',
+  ShowcaseChanged: 'showcase.changed',
+  ProductWanted: 'product.wanted',
+  ProductContacted: 'product.contacted',
   // Phase 5: notifications & sharing (plan §6.11).
   StreamStarted: 'stream.started',
   NotificationCreated: 'notification.created',
@@ -309,6 +320,116 @@ export interface HostingReasonSavedPayload {
   change: 'created' | 'updated' | 'archived' | 'restored';
   // What it changed, for the audit log.
   changes?: AuditChanges;
+}
+
+// Someone applied to sell (again, after a rejection or a revoke).
+export interface SellerAppliedPayload {
+  userId: string;
+  shopName: string;
+  reapplied: boolean;
+}
+
+// The seller changed their shop's details (or a waiting application).
+export interface SellerUpdatedPayload {
+  userId: string;
+  fields: string[];
+  // What it changed, for the audit log.
+  changes?: AuditChanges;
+}
+
+// Staff decided: approve, reject, pause, resume or revoke. [reason] is what
+// the seller is told (always there for reject, pause and revoke).
+export interface SellerDecidedPayload {
+  userId: string;
+  actorId: string;
+  decision: 'approve' | 'reject' | 'pause' | 'resume' | 'revoke';
+  shopName: string;
+  reason: string | null;
+}
+
+// Staff set the seller's own product limit (null: back to the plan's).
+export interface SellerLimitChangedPayload {
+  userId: string;
+  actorId: string;
+  changes?: AuditChanges;
+}
+
+// The seller added, changed, deleted or marked one of their products.
+export interface ProductChangedPayload {
+  productId: string;
+  sellerId: string;
+  change: 'created' | 'updated' | 'deleted' | 'sold_out' | 'back_in_stock';
+  title: string;
+  // Which fields an update changed, and what it changed, for the audit log.
+  fields?: string[];
+  changes?: AuditChanges;
+}
+
+// Staff hid, showed again or removed a product. [reason] is what the seller
+// is told (always there for hide and remove).
+export interface ProductModeratedPayload {
+  productId: string;
+  sellerId: string;
+  actorId: string;
+  action: 'hide' | 'unhide' | 'remove';
+  title: string;
+  reason: string | null;
+}
+
+// The product shown in a live changed (docs/features/shop.md). [showcase] is
+// what everyone in the live shows now (null: none); [shownCount] how many
+// products the live has shown, for the viewers' 🛍 list. [action] is set
+// when a product went up or came down - not for a swipe, a move or a resize.
+export interface ShowcaseChangedPayload {
+  streamId: string;
+  hostId: string;
+  // Who did it; null when the product came down on its own (hidden, sold out, deleted, seller paused).
+  actorId: string | null;
+  showcase: LiveShowcaseView | null;
+  shownCount: number;
+  action?: 'shown' | 'unshown';
+  product?: { id: string; title: string };
+  // Why it came down on its own.
+  reason?: 'unavailable';
+}
+
+// What phones draw over a live for the product shown in it.
+export interface LiveShowcaseView {
+  product: {
+    id: string;
+    title: string;
+    caption: string | null;
+    priceMinor: number;
+    currency: string;
+    stock: number | null;
+    photos: string[];
+  };
+  photo: number;
+  minimized: boolean;
+  x: number;
+  y: number;
+}
+
+// Someone tapped "I want this" on a product shown in a live; [count] is how
+// many want it in that live now.
+export interface ProductWantedPayload {
+  streamId: string;
+  productId: string;
+  sellerId: string;
+  userId: string;
+  title: string;
+  count: number;
+}
+
+// A buyer tapped Call or Message on a product (not a repeat within a few minutes).
+export interface ProductContactedPayload {
+  productId: string;
+  sellerId: string;
+  buyerId: string;
+  channel: 'CALL' | 'MESSAGE';
+  // The seller's live it was tapped in, if any.
+  streamId: string | null;
+  title: string;
 }
 
 export interface StreamStartedPayload {
@@ -715,6 +836,10 @@ export interface DirectMessageSnapshot {
   // from. `streamId` stays set while `stream` is null once the live is gone for good.
   streamId: string | null;
   stream: DirectMessageSharedLive | null;
+  // A product the message is about (docs/features/shop.md): a card above its
+  // text. `productId` stays set while `product` is null once it's gone for good.
+  productId: string | null;
+  product: DirectMessageProduct | null;
   // The sending app's own id for it, so that app can match its pending bubble.
   clientId: string | null;
   createdAt: Date;
@@ -743,6 +868,17 @@ export interface DirectMessageSharedLive {
   status: StreamStatus;
   thumbnailUrl: string | null;
   host: DirectMessagePerson;
+}
+
+/** A product as its card in a message shows it; the app opens its page from it. */
+export interface DirectMessageProduct {
+  id: string;
+  title: string;
+  priceMinor: number;
+  currency: string;
+  status: ProductStatus;
+  // The cover, when it has one.
+  photos: { url: string }[];
 }
 
 export interface DirectMessageSentPayload {
@@ -788,6 +924,8 @@ export interface ReportCaseResolvedPayload {
   outcome: 'ACTIONED' | 'DISMISSED';
   actorId: string;
   targetType: string;
+  // What was reported (a message, user, live, product... id).
+  targetId: string;
   // How the case reads in the audit log, e.g. "Chat message from @ana".
   label: string;
   // Everyone who reported it and still has an account - each is told.

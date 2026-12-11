@@ -90,7 +90,7 @@ export class AccountDeletionService {
     for (const live of running) {
       await this.streams.end(live.id, userId).catch(() => undefined);
     }
-    const [user, photos, privatePhotos] = await Promise.all([
+    const [user, photos, privatePhotos, productPhotos] = await Promise.all([
       this.prisma.user.findUnique({ where: { id: userId }, select: { avatarUrl: true } }),
       this.prisma.chatMessage.findMany({
         where: { stream: { hostId: userId }, imageUrl: { not: null } },
@@ -100,6 +100,11 @@ export class AccountDeletionService {
       this.prisma.directMessage.findMany({
         where: { OR: [{ senderId: userId }, { recipientId: userId }], imageUrl: { not: null } },
         select: { imageUrl: true },
+      }),
+      // Their shop's products go with the account (seller profile → products → photos).
+      this.prisma.productPhoto.findMany({
+        where: { product: { sellerId: userId } },
+        select: { url: true },
       }),
     ]);
     await this.prisma.$transaction([
@@ -118,6 +123,7 @@ export class AccountDeletionService {
     const files = [
       user?.avatarUrl ?? [],
       ...[...photos, ...privatePhotos].map((photo) => photo.imageUrl ?? []),
+      ...productPhotos.map((photo) => photo.url),
     ].flat();
     if (files.length > 0) void this.storage.deleteUrls(files);
   }

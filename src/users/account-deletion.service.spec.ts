@@ -15,6 +15,7 @@ describe('AccountDeletionService', () => {
     stream: { findMany: jest.fn(), deleteMany: jest.fn() },
     chatMessage: { findMany: jest.fn() },
     directMessage: { findMany: jest.fn() },
+    productPhoto: { findMany: jest.fn() },
     auditLog: { updateMany: jest.fn() },
     $transaction: jest.fn((steps: Promise<unknown>[]) => Promise.all(steps)),
   };
@@ -49,6 +50,7 @@ describe('AccountDeletionService', () => {
     prisma.stream.findMany.mockResolvedValue([]);
     prisma.chatMessage.findMany.mockResolvedValue([]);
     prisma.directMessage.findMany.mockResolvedValue([]);
+    prisma.productPhoto.findMany.mockResolvedValue([]);
   });
 
   it('deletes the account and all it made once the password proves it, keeping anonymous records', async () => {
@@ -58,6 +60,9 @@ describe('AccountDeletionService', () => {
     ]);
     prisma.directMessage.findMany.mockResolvedValue([
       { imageUrl: 'https://media.example/dm-images/u1/q.jpg' },
+    ]);
+    prisma.productPhoto.findMany.mockResolvedValue([
+      { url: 'https://media.example/products/u1/r.jpg' },
     ]);
     streams.end.mockResolvedValue({});
 
@@ -84,6 +89,7 @@ describe('AccountDeletionService', () => {
       'https://media.example/avatars/u1/a.jpg',
       'https://media.example/chat-images/live-1/p.jpg',
       'https://media.example/dm-images/u1/q.jpg',
+      'https://media.example/products/u1/r.jpg',
     ]);
     expect(events.emit).toHaveBeenCalledWith(DomainEvents.AccountDeleted, {
       userId: 'u1',

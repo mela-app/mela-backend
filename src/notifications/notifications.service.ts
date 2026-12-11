@@ -10,6 +10,8 @@ import {
   HostingAppealAnsweredPayload,
   HostingRestrictedPayload,
   HostingRestrictionLiftedPayload,
+  SellerDecidedPayload,
+  ProductModeratedPayload,
   ModeratorGrantedPayload,
   NotificationCreatedPayload,
   ReportCaseResolvedPayload,
@@ -123,6 +125,14 @@ const SETTING_KEY_BY_TYPE: Record<NotificationType, keyof SettingsView | null> =
   HOSTING_RESTRICTED: null,
   HOSTING_RESTORED: null,
   HOSTING_APPEAL_ANSWERED: null,
+  SELLER_APPROVED: null,
+  SELLER_REJECTED: null,
+  SELLER_PAUSED: null,
+  SELLER_RESUMED: null,
+  SELLER_REVOKED: null,
+  PRODUCT_HIDDEN: null,
+  PRODUCT_UNHIDDEN: null,
+  PRODUCT_REMOVED: null,
 };
 
 /** What a direct message's push says it is (its data.type) - not a NotificationType: no inbox row. */
@@ -514,6 +524,65 @@ export class NotificationsService {
         payload.decision === 'ASK' ? 'The Mela team needs more from you' : 'The Mela team answered',
       body: payload.reply,
     });
+  }
+
+  // About the recipient's own shop (docs/features/shop.md): from the team, so
+  // no actor, always pushed; the app opens the seller screen.
+  @OnEvent(DomainEvents.SellerDecided)
+  async onSellerDecided(payload: SellerDecidedPayload): Promise<void> {
+    const reason = payload.reason ?? '';
+    const notice = {
+      approve: {
+        type: NotificationType.SELLER_APPROVED,
+        title: "You're now a seller on Mela",
+        body: `${payload.shopName} is approved. Add your products and show them in your lives.`,
+      },
+      reject: {
+        type: NotificationType.SELLER_REJECTED,
+        title: "Your seller application wasn't approved",
+        body: reason,
+      },
+      pause: {
+        type: NotificationType.SELLER_PAUSED,
+        title: 'Your selling is paused',
+        body: reason,
+      },
+      resume: {
+        type: NotificationType.SELLER_RESUMED,
+        title: 'You can sell again',
+        body: `${payload.shopName} is back on Mela.`,
+      },
+      revoke: {
+        type: NotificationType.SELLER_REVOKED,
+        title: "You're no longer a seller on Mela",
+        body: reason,
+      },
+    }[payload.decision];
+    await this.hostingNotice(payload.userId, notice.type, notice);
+  }
+
+  // Staff acted on one of the seller's products: the same kind of notice.
+  @OnEvent(DomainEvents.ProductModerated)
+  async onProductModerated(payload: ProductModeratedPayload): Promise<void> {
+    const reason = payload.reason ?? '';
+    const notice = {
+      hide: {
+        type: NotificationType.PRODUCT_HIDDEN,
+        title: `"${payload.title}" is hidden from buyers`,
+        body: reason,
+      },
+      unhide: {
+        type: NotificationType.PRODUCT_UNHIDDEN,
+        title: `"${payload.title}" is back in your shop`,
+        body: 'Buyers can see it again.',
+      },
+      remove: {
+        type: NotificationType.PRODUCT_REMOVED,
+        title: `"${payload.title}" was removed from your shop`,
+        body: reason,
+      },
+    }[payload.action];
+    await this.hostingNotice(payload.sellerId, notice.type, notice);
   }
 
   private hostingNotice(

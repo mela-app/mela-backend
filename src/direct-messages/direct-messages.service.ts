@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { Prisma } from '@prisma/client';
+import { Prisma, SellerStatus, UserStatus } from '@prisma/client';
 import { BannedPhrasesService } from '../chat/banned-phrases.service';
 import { ChatImageType } from '../chat/chat-images';
 import { ChatTextError, cleanChatText } from '../chat/chat-text';
@@ -30,6 +30,7 @@ import { RateLimit, RateLimitService } from '../common/rate-limit/rate-limit.ser
 import { STORAGE_PROVIDER, StorageProvider } from '../common/storage/storage-provider.interface';
 import { Page, SocialService } from '../social/social.service';
 import { notBlockedEitherWayWith } from '../social/block-filters';
+import { BUYER_VISIBLE } from '../products/product-rules';
 import { directMessageImageKey, isDirectMessageImageKey } from './direct-message-images';
 import { ConversationHistoryQueryDto } from './dto/conversation-history-query.dto';
 
@@ -42,6 +43,22 @@ export const DIRECT_MESSAGE_EDIT_WINDOW_MS = 15 * 60 * 1000;
 
 /** Five at once, then one a second - per sender, across all their conversations. */
 export const DIRECT_MESSAGE_RATE_LIMIT: RateLimit = { capacity: 5, refillMs: 1000 };
+
+/**
+ * Messages to someone who isn't a friend - a seller, or a seller's reply -
+ * on top of the above: twenty at once, then one every thirty seconds, per
+ * sender. Keeps a shop's inbox from being spammed.
+ */
+export const DIRECT_MESSAGE_SHOP_RATE_LIMIT: RateLimit = { capacity: 20, refillMs: 30_000 };
+
+/** Selling now: approved, account active. Anyone may message such a seller (docs/features/shop.md). */
+const SELLING: Prisma.SellerProfileWhereInput = {
+  status: SellerStatus.APPROVED,
+  user: { status: UserStatus.ACTIVE },
+};
+
+/** Why a message may be sent: friends, or a shop (to a seller, or a seller replying). */
+type MessageAccess = 'friends' | 'shop';
 
 const PERSON_SELECT = {
   id: true,
@@ -64,6 +81,17 @@ const MESSAGE_SELECT = {
       status: true,
       thumbnailUrl: true,
       host: { select: PERSON_SELECT },
+    },
+  },
+  productId: true,
+  product: {
+    select: {
+      id: true,
+      title: true,
+      priceMinor: true,
+      currency: true,
+      status: true,
+      photos: { orderBy: { position: 'asc' }, take: 1, select: { url: true } },
     },
   },
   clientId: true,
@@ -93,7 +121,8 @@ export interface ConversationView {
   lastMessage: DirectMessageSnapshot | null;
   // Messages from them this user hasn't read.
   unreadCount: number;
-  // Following each other right now; otherwise the history stays readable, but nothing new can be sent.
+  // May write now: friends, or a shop (see DirectMessagesService.access). Otherwise
+  // the history stays readable, but nothing new can be sent.
   canMessage: boolean;
 }
 
@@ -106,9 +135,11 @@ export interface ConversationHistory {
 }
 
 /**
- * Direct messages between friends - two people who follow each other. The
- * inbox, a conversation's history, sending, and read receipts; realtime
- * delivery goes through domain events. See docs/features/messages.md.
+ * Direct messages between friends - two people who follow each other - and
+ * with shops: anyone may message an approved seller, and the seller may reply
+ * to whoever wrote (docs/features/shop.md). The inbox, a conversation's
+ * history, sending, and read receipts; realtime delivery goes through domain
+ * events. See docs/features/messages.md.
  */
 @Injectable()
 export class DirectMessagesService {
@@ -139,6 +170,7 @@ export class DirectMessagesService {
     rawText: string,
     clientId?: string,
     imageKey?: string,
+    productId?: string,
   ): Promise<DirectMessageSnapshot> {
     assertNotSelf(senderId, recipientId);
     const cleaned = cleanChatText(rawText, DIRECT_MESSAGE_MAX_LENGTH, DIRECT_MESSAGE_MAX_LINES);
@@ -162,17 +194,23 @@ export class DirectMessagesService {
     const sender = people.find((person) => person.id === senderId);
     const recipient = people.find((person) => person.id === recipientId);
     if (!sender || !recipient) throw new NotFoundException('User not found');
-    if (!(await this.social.isFriend(senderId, recipientId))) {
-      throw new ForbiddenException({
-        message: 'You can message each other once you follow each other',
-        code: 'NOT_FRIENDS',
-      });
-    }
+    const access = await this.access(senderId, recipientId);
+    if (!access) throw notAllowed();
+    if (productId) await this.assertProduct(productId, senderId, recipientId);
 
     const text = await this.checkedText(senderId, 'error' in cleaned ? '' : cleaned.text);
+    if (access === 'shop') await this.takeShopToken(senderId);
     let message: DirectMessageSnapshot;
     try {
-      message = await this.store(senderId, recipientId, text, imageUrl, clientId);
+      message = await this.store(
+        senderId,
+        recipientId,
+        text,
+        imageUrl,
+        clientId,
+        undefined,
+        productId,
+      );
     } catch (error) {
       // The same clientId sent twice at once: the other request stored it.
       const earlier =
@@ -227,12 +265,7 @@ export class DirectMessagesService {
    */
   async createImageUploadUrl(senderId: string, recipientId: string, contentType: ChatImageType) {
     assertNotSelf(senderId, recipientId);
-    if (!(await this.social.isFriend(senderId, recipientId))) {
-      throw new ForbiddenException({
-        message: 'You can message each other once you follow each other',
-        code: 'NOT_FRIENDS',
-      });
-    }
+    if (!(await this.access(senderId, recipientId))) throw notAllowed();
     const imageKey = directMessageImageKey(senderId, contentType);
     return { ...(await this.storage.createUploadUrl(imageKey, contentType)), imageKey };
   }
@@ -294,6 +327,12 @@ export class DirectMessagesService {
     const unreadBySender = new Map(unread.map((group) => [group.senderId, group._count._all]));
     const followingIds = new Set(following.map((row) => row.followeeId));
     const followerIds = new Set(followers.map((row) => row.followerId));
+    const friendIds = partnerIds.filter((id) => followingIds.has(id) && followerIds.has(id));
+    const writable = await this.shopAccessAmong(
+      userId,
+      partnerIds.filter((id) => !friendIds.includes(id)),
+    );
+    for (const id of friendIds) writable.add(id);
 
     return {
       items: page.map((row) => {
@@ -302,7 +341,7 @@ export class DirectMessagesService {
           user,
           lastMessage: row.messages[0] ?? null,
           unreadCount: unreadBySender.get(user.id) ?? 0,
-          canMessage: followingIds.has(user.id) && followerIds.has(user.id),
+          canMessage: writable.has(user.id),
         };
       }),
       hasMore,
@@ -546,11 +585,11 @@ export class DirectMessagesService {
         take: query.limit + 1,
         select: MESSAGE_SELECT,
       }),
-      this.social.isFriend(userId, otherId),
+      this.access(userId, otherId),
     ]);
     return {
       user,
-      canMessage,
+      canMessage: canMessage !== null,
       messages: rows.slice(0, query.limit).reverse(),
       hasEarlier: rows.length > query.limit,
     };
@@ -583,6 +622,7 @@ export class DirectMessagesService {
     imageUrl: string | null,
     clientId?: string,
     streamId?: string,
+    productId?: string,
   ) {
     const pair = pairOf(senderId, recipientId);
     return this.prisma.$transaction(async (tx) => {
@@ -601,10 +641,74 @@ export class DirectMessagesService {
           clientId,
           ...(imageUrl && { imageUrl }),
           ...(streamId && { streamId }),
+          ...(productId && { productId }),
         },
         select: MESSAGE_SELECT,
       });
     });
+  }
+
+  /**
+   * Whether [senderId] may write to [recipientId] now: friends (following each
+   * other), or a shop - the recipient sells, or the sender sells and the
+   * recipient wrote to them before. Never with anyone blocked either way. A
+   * paused or revoked seller is back to friends only; the history stays.
+   */
+  private async access(senderId: string, recipientId: string): Promise<MessageAccess | null> {
+    if (await this.social.isFriend(senderId, recipientId)) return 'friends';
+    if (await this.social.isBlockedEitherWay(senderId, recipientId)) return null;
+    return (await this.shopAccessAmong(senderId, [recipientId])).has(recipientId) ? 'shop' : null;
+  }
+
+  // Of [partnerIds] (none blocked either way, none friends), whom [userId] may write to as a shop.
+  private async shopAccessAmong(userId: string, partnerIds: string[]): Promise<Set<string>> {
+    if (partnerIds.length === 0) return new Set();
+    const [selling, wrote] = await Promise.all([
+      this.prisma.sellerProfile.findMany({
+        where: { userId: { in: [userId, ...partnerIds] }, ...SELLING },
+        select: { userId: true },
+      }),
+      this.prisma.directMessage.groupBy({
+        by: ['senderId'],
+        where: { recipientId: userId, senderId: { in: partnerIds } },
+      }),
+    ]);
+    const sellerIds = new Set(selling.map((row) => row.userId));
+    const wroteIds = new Set(wrote.map((row) => row.senderId));
+    return new Set(
+      partnerIds.filter((id) => sellerIds.has(id) || (sellerIds.has(userId) && wroteIds.has(id))),
+    );
+  }
+
+  // A product card: one of the two people's products that buyers may see now.
+  private async assertProduct(productId: string, senderId: string, recipientId: string) {
+    const product = await this.prisma.product.findFirst({
+      where: { id: productId, sellerId: { in: [senderId, recipientId] }, ...BUYER_VISIBLE },
+      select: { id: true },
+    });
+    if (!product) {
+      throw new BadRequestException({
+        message: 'This product is no longer available',
+        code: 'PRODUCT_NOT_AVAILABLE',
+      });
+    }
+  }
+
+  private async takeShopToken(senderId: string) {
+    const retryAfterMs = await this.rateLimit.take(
+      `ratelimit:dm-shop:${senderId}`,
+      DIRECT_MESSAGE_SHOP_RATE_LIMIT,
+    );
+    if (retryAfterMs > 0) {
+      throw new HttpException(
+        {
+          message: "You've sent a lot of messages to shops - try again in a little while",
+          code: 'RATE_LIMITED',
+          retryAfterMs,
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
   }
 
   private findSent(senderId: string, clientId: string): Promise<DirectMessageSnapshot | null> {
@@ -643,6 +747,14 @@ function pairOf(userId: string, otherId: string): { userAId: string; userBId: st
   return userId < otherId
     ? { userAId: userId, userBId: otherId }
     : { userAId: otherId, userBId: userId };
+}
+
+// Kept as NOT_FRIENDS, the code apps already know to lock the composer with.
+function notAllowed(): ForbiddenException {
+  return new ForbiddenException({
+    message: 'You can message each other once you follow each other',
+    code: 'NOT_FRIENDS',
+  });
 }
 
 function assertNotSelf(userId: string, otherId: string): void {

@@ -7,6 +7,8 @@ import { RateLimitModule } from '../common/rate-limit/rate-limit.module';
 import { StorageModule } from '../common/storage/storage.module';
 import { DirectMessagesModule } from '../direct-messages/direct-messages.module';
 import { HostingRestrictionsModule } from '../hosting-restrictions/hosting-restrictions.module';
+import { SellersModule } from '../sellers/sellers.module';
+import { ProductsModule } from '../products/products.module';
 import { VideoControlModule } from '../video-control/video-control.module';
 import { RealtimeModule } from '../realtime/realtime.module';
 import { StreamsModule } from '../streams/streams.module';
@@ -35,6 +37,8 @@ import { AdminOverviewService } from './overview/admin-overview.service';
 import { AdminCrashesController } from './crashes/admin-crashes.controller';
 import { AdminCrashesService } from './crashes/admin-crashes.service';
 import { AdminLiveHealthController } from './live-health/admin-live-health.controller';
+import { AdminSellersController } from './shop/admin-sellers.controller';
+import { AdminProductsController } from './shop/admin-products.controller';
 import { AdminLiveHealthService } from './live-health/admin-live-health.service';
 import { AdminReleasesController } from './releases/admin-releases.controller';
 import { AdminReleasesService } from './releases/admin-releases.service';
@@ -69,6 +73,8 @@ import { AdminAnalyticsService } from './analytics/admin-analytics.service';
     DirectMessagesModule,
     UsersModule,
     HostingRestrictionsModule,
+    SellersModule,
+    ProductsModule,
     VideoControlModule,
     CampaignsModule,
   ],
@@ -87,6 +93,8 @@ import { AdminAnalyticsService } from './analytics/admin-analytics.service';
     AdminReleasesController,
     AdminCrashesController,
     AdminLiveHealthController,
+    AdminSellersController,
+    AdminProductsController,
     AdminDataController,
     AdminReportsController,
     AdminHostingReasonsController,

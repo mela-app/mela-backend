@@ -1,4 +1,4 @@
-import { IsOptional, IsString, Length, MaxLength } from 'class-validator';
+import { IsOptional, IsString, IsUUID, Length, MaxLength } from 'class-validator';
 
 export class SendDirectMessageDto {
   // A generous cap on the raw text; the cleaned message is held to DIRECT_MESSAGE_MAX_LENGTH.
@@ -18,4 +18,9 @@ export class SendDirectMessageDto {
   @IsString()
   @MaxLength(200)
   imageKey?: string;
+
+  // A product the message is about - one of the two people's (docs/features/shop.md).
+  @IsOptional()
+  @IsUUID()
+  productId?: string;
 }

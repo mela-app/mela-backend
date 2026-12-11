@@ -48,6 +48,83 @@ describe('AuditEventsListener', () => {
     );
   });
 
+  describe('products in lives', () => {
+    it('records a product going up or coming down, not a swipe or a move', async () => {
+      const base = { streamId: 's1', hostId: 'host-1', shownCount: 1, showcase: null };
+      await listener().onShowcaseChanged({ ...base, actorId: 'host-1' });
+      expect(audit.record).not.toHaveBeenCalled();
+
+      await listener().onShowcaseChanged({
+        ...base,
+        actorId: 'host-1',
+        action: 'shown',
+        product: { id: 'p1', title: 'Red shoes' },
+      });
+      await listener().onShowcaseChanged({
+        ...base,
+        actorId: null,
+        action: 'unshown',
+        product: { id: 'p1', title: 'Red shoes' },
+        reason: 'unavailable',
+      });
+
+      expect(audit.record.mock.calls[0][0]).toEqual(
+        expect.objectContaining({
+          action: 'product.shown',
+          actorId: 'host-1',
+          target: { type: 'PRODUCT', id: 'p1', label: 'Red shoes' },
+          streamId: 's1',
+        }),
+      );
+      expect(audit.record.mock.calls[1][0]).toEqual(
+        expect.objectContaining({
+          action: 'product.unshown',
+          actorId: null,
+          metadata: { sellerId: 'host-1', reason: 'unavailable' },
+        }),
+      );
+    });
+
+    it('records a call or message tap by channel, never the phone number', async () => {
+      await listener().onProductContacted({
+        productId: 'p1',
+        sellerId: 'host-1',
+        buyerId: 'u1',
+        channel: 'CALL',
+        streamId: null,
+        title: 'Red shoes',
+      });
+      expect(entry()).toEqual(
+        expect.objectContaining({
+          action: 'product.contacted',
+          actorId: 'u1',
+          target: { type: 'PRODUCT', id: 'p1', label: 'Red shoes' },
+          metadata: { sellerId: 'host-1', channel: 'CALL' },
+        }),
+      );
+      expect(entry()).not.toHaveProperty('streamId');
+    });
+
+    it('records who wanted what, in which live', async () => {
+      await listener().onProductWanted({
+        streamId: 's1',
+        productId: 'p1',
+        sellerId: 'host-1',
+        userId: 'u1',
+        title: 'Red shoes',
+        count: 3,
+      });
+      expect(entry()).toEqual(
+        expect.objectContaining({
+          action: 'product.wanted',
+          actorId: 'u1',
+          target: { type: 'PRODUCT', id: 'p1', label: 'Red shoes' },
+          streamId: 's1',
+        }),
+      );
+    });
+  });
+
   describe('lives', () => {
     it('leaves a locked live to the lock entry', async () => {
       await listener().onStreamEnded({
@@ -356,6 +433,8 @@ describe('AuditEventsListener', () => {
           imageUrl: null,
           streamId: null,
           stream: null,
+          productId: null,
+          product: null,
           clientId: null,
           createdAt: new Date(),
           readAt: null,

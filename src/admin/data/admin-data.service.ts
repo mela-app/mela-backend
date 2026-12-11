@@ -162,7 +162,8 @@ export class AdminDataService {
       });
     }
     const others = { id: { not: admin.id } } satisfies Prisma.UserWhereInput;
-    const files = await this.filesOf({}, others, {});
+    // Every shop's product photos too: the products table is wiped.
+    const files = await this.filesOf({}, others, {}, {});
     const spared = new Set<string>([
       ...SPARED_BY_RESET,
       ...keep.map((each) => KEEPABLE_ON_RESET[each]),
@@ -202,13 +203,15 @@ export class AdminDataService {
     }
   }
 
-  // What rows about to go point at in storage: chat photos, profile pictures and private photos.
+  // What rows about to go point at in storage: chat photos, profile pictures,
+  // private photos and product photos.
   private async filesOf(
     chat: Prisma.ChatMessageWhereInput | null,
     users: Prisma.UserWhereInput | null,
     direct: Prisma.DirectMessageWhereInput | null = null,
+    products: Prisma.ProductWhereInput | null = null,
   ): Promise<string[]> {
-    const [photos, pictures, privatePhotos] = await Promise.all([
+    const [photos, pictures, privatePhotos, productPhotos] = await Promise.all([
       chat
         ? this.prisma.chatMessage.findMany({
             where: { AND: [chat, { imageUrl: { not: null } }] },
@@ -227,11 +230,15 @@ export class AdminDataService {
             select: { imageUrl: true },
           })
         : [],
+      products
+        ? this.prisma.productPhoto.findMany({ where: { product: products }, select: { url: true } })
+        : [],
     ]);
     return [
       ...photos.flatMap((row) => row.imageUrl ?? []),
       ...pictures.flatMap((row) => row.avatarUrl ?? []),
       ...privatePhotos.flatMap((row) => row.imageUrl ?? []),
+      ...productPhotos.map((row) => row.url),
     ];
   }
 
@@ -243,8 +250,8 @@ export class AdminDataService {
         group: 'people',
         label: 'App users',
         description:
-          "Everyone who isn't staff, with all they made - lives, chat, messages, follows and " +
-          'notifications. Anyone hosting a live right now is kept.',
+          "Everyone who isn't staff, with all they made - lives, chat, messages, shops and products, " +
+          'follows and notifications. Anyone hosting a live right now is kept.',
         tables: ['users'],
         ageFilter: null,
         count: () => prisma.user.count({ where: { platformRole: PlatformRole.USER } }),
@@ -253,10 +260,13 @@ export class AdminDataService {
             platformRole: PlatformRole.USER,
             streams: { none: { status: StreamStatus.LIVE } },
           } satisfies Prisma.UserWhereInput;
-          // Their private messages go with them, sent and received alike.
-          const files = await this.filesOf({ stream: { host: leaving } }, leaving, {
-            OR: [{ sender: leaving }, { recipient: leaving }],
-          });
+          // Their private messages go with them, sent and received alike, and their shops' products.
+          const files = await this.filesOf(
+            { stream: { host: leaving } },
+            leaving,
+            { OR: [{ sender: leaving }, { recipient: leaving }] },
+            { seller: { user: leaving } },
+          );
           // Their lives first: a live can't outlast its host.
           const [, users] = await prisma.$transaction([
             prisma.stream.deleteMany({ where: { host: leaving } }),
