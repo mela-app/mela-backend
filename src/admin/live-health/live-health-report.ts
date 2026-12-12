@@ -32,6 +32,8 @@ export interface HealthReading {
   sendLossPct: number | null;
   availableOutKbps: number | null;
   encoder: string | null;
+  steadySend: boolean | null;
+  brightness: number | null;
   recvKbps: number | null;
   recvHeight: number | null;
   recvFps: number | null;
@@ -85,6 +87,11 @@ export interface HealthPerson {
   sendLossPct: number | null;
   availableOutKbps: number | null;
   encoder: string | null;
+  // Share of the sending time the phone sent one steady copy (a weak
+  // upload) - null from apps older than that.
+  steadyPct: number | null;
+  // The picture's median brightness, 0-100 (the host) - null before it was measured.
+  brightness: number | null;
   recvKbps: number | null;
   recvHeight: number | null;
   recvFps: number | null;
@@ -169,6 +176,8 @@ const HOST_LIMIT = { fair: 15, poor: 40 };
 // an ordinary frame, so beyond one every 5 seconds the picture gets visibly
 // softer, and at one every 2 seconds much softer.
 const KEY_FRAMES = { fair: 12, poor: 30 };
+// A picture darker than this (0-100) - a normally lit room comes out at about 45.
+const DARK = 25;
 const RTT = { fair: 150, poor: 250 };
 
 const MINUTE_MS = 60_000;
@@ -255,6 +264,7 @@ function personOf(readings: HealthReading[]): HealthPerson {
     countedMinutes > 0 ? round(sum(values) / countedMinutes, 1) : null;
   const freezes = sum(receiving.map((r) => r.freezes));
   const pausedMs = sum(receiving.map((r) => r.pausedMs));
+  const toldSteady = sending.filter((r) => r.steadySend !== null);
   const person = {
     userId: first.userId,
     role: first.role,
@@ -286,6 +296,11 @@ function personOf(readings: HealthReading[]): HealthPerson {
     ),
     availableOutKbps: median(sending.map((r) => r.availableOutKbps)),
     encoder: mostCommon(sending.map((r) => r.encoder)),
+    steadyPct:
+      toldSteady.length > 0
+        ? round((toldSteady.filter((r) => r.steadySend).length / toldSteady.length) * 100)
+        : null,
+    brightness: median(readings.map((r) => r.brightness)),
     recvKbps: mean(receiving.map((r) => r.recvKbps)),
     recvHeight: median(receiving.map((r) => r.recvHeight)),
     recvFps: mean(
@@ -458,6 +473,22 @@ function findingsOf(
           (host.pliPerMinute !== null ? ` (asked ${host.pliPerMinute} times a minute)` : '') +
           ". A full picture is several times an ordinary one, so many of them leave less of the upload for detail, and every viewer's picture gets softer. " +
           "LiveKit's pli_throttle setting (infra/livekit/livekit.yaml) limits how often the server passes the asks on.",
+      });
+    }
+    if ((host.steadyPct ?? 0) > 0) {
+      findings.push({
+        level: 'info',
+        title: `The host's phone sent one steady copy ${host.steadyPct}% of the time`,
+        detail:
+          'Its upload proved too weak for the usual copies (180p, 360p and the best), so it sent one picture of up to 360p that adapts smoothly - instead of copies switching on and off, each switch freezing every viewer on it.',
+      });
+    }
+    if (host.brightness !== null && host.brightness < DARK) {
+      findings.push({
+        level: 'warn',
+        title: `The host's picture was dark: ${host.brightness}% brightness`,
+        detail:
+          'A normally lit room comes out at about 45%. In the dark the camera takes longer exposures and turns up its gain: the picture is dark and grainy, and grain costs data, so viewers get it blurrier too. Facing a light or a window helps most.',
       });
     }
   }

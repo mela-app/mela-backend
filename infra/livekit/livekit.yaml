@@ -17,6 +17,18 @@ rtc:
   tcp_port: 7881
   # Advertise the server's public IP (found via STUN) to the apps.
   use_external_ip: true
+  # How often a host's phone may be asked for a full picture (a key frame),
+  # per copy. Every viewer joining or switching copies, every home preview and
+  # every viewer whose network lost part of a picture asks for one, and a full
+  # picture is several times an ordinary one: on a weak upload they crowd out
+  # the detail and every viewer's picture gets softer. Live health saw 15 a
+  # minute in a busy live on 2026-12-11 (mela-admin-web
+  # docs/video-quality-plan.md item 11). LiveKit's defaults are 0.5 s / 1 s / 1 s;
+  # a viewer waiting for a full picture waits at most this long.
+  pli_throttle:
+    low_quality: 1s
+    mid_quality: 2s
+    high_quality: 2s
 
 room:
   # The backend creates each room when a live starts and deletes it when the

@@ -72,6 +72,8 @@ export class LiveHealthService {
       sendRttMs: int(sample.sendRttMs),
       availableOutKbps: int(sample.availableOutKbps),
       encoder: text(sample.encoder, 120),
+      steadySend: sample.steadySend ?? null,
+      brightness: int(sample.brightness),
       sendLayers: sample.sendLayers?.length
         ? sample.sendLayers.map((layer) => ({
             rid: layer.rid ?? null,
