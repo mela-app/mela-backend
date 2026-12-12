@@ -1473,6 +1473,12 @@ model LiveHealthSample {
   sendRttMs         Int?
   availableOutKbps  Int?
   encoder           String?
+  // The phone sent one steady copy instead of the usual ones, its upload
+  // having proved weak (video-quality-plan.md item 10); null from older apps.
+  steadySend        Boolean?
+  // How bright the host's picture was (0 black - 100 white), from a frame a
+  // minute; a normally lit room is about 45 (video-quality-plan.md item 13).
+  brightness        Int?
   // Each simulcast layer: rid, width, height, fps, kbps.
   sendLayers        Json?
   // Receiving the host (a viewer, a guest): the picture that arrived, what

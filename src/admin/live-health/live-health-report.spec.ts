@@ -30,6 +30,8 @@ function reading(
     sendLossPct: null,
     availableOutKbps: null,
     encoder: null,
+    steadySend: null,
+    brightness: null,
     recvKbps: 2000,
     recvHeight: 720,
     recvFps: 29,
@@ -212,6 +214,63 @@ describe('buildHealthReport', () => {
     expect(older.findings.map((f) => f.title)).not.toContainEqual(
       expect.stringContaining('full pictures'),
     );
+  });
+
+  it("the host's phone sending one steady copy is said, with how much of the time", () => {
+    const report = buildHealthReport(
+      minutes(4).flatMap((m) => [
+        host(m, { steadySend: m >= 1, sendHeight: m >= 1 ? 640 : 1280 }),
+        ...viewers(m),
+      ]),
+      1000,
+    );
+    expect(report.people.find((p) => p.role === LiveHealthRole.HOST)).toMatchObject({
+      steadyPct: 75,
+    });
+    expect(report.findings).toContainEqual(
+      expect.objectContaining({
+        level: 'info',
+        title: "The host's phone sent one steady copy 75% of the time",
+      }),
+    );
+
+    // Never steady, or an app too old to tell: nothing said.
+    for (const steadySend of [false, null]) {
+      const calm = buildHealthReport(
+        minutes(3).flatMap((m) => [host(m, { steadySend }), ...viewers(m)]),
+        1000,
+      );
+      expect(calm.findings.map((f) => f.title)).not.toContainEqual(
+        expect.stringContaining('steady copy'),
+      );
+    }
+    expect(
+      buildHealthReport([host(0), ...viewers(0)], 1000).people.find(
+        (p) => p.role === LiveHealthRole.HOST,
+      )?.steadyPct,
+    ).toBeNull();
+  });
+
+  it("a dark host picture is called out; a lit one isn't", () => {
+    const dark = buildHealthReport(
+      minutes(3).flatMap((m) => [host(m, { brightness: 18 }), ...viewers(m)]),
+      1000,
+    );
+    expect(dark.people.find((p) => p.role === LiveHealthRole.HOST)?.brightness).toBe(18);
+    expect(dark.findings).toContainEqual(
+      expect.objectContaining({
+        level: 'warn',
+        title: "The host's picture was dark: 18% brightness",
+      }),
+    );
+
+    for (const brightness of [44, null]) {
+      const lit = buildHealthReport(
+        minutes(3).flatMap((m) => [host(m, { brightness }), ...viewers(m)]),
+        1000,
+      );
+      expect(lit.findings.map((f) => f.title)).not.toContainEqual(expect.stringContaining('dark'));
+    }
   });
 
   it('time on sound only and sound breaking up count against viewers', () => {

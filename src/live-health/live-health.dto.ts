@@ -3,6 +3,7 @@ import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   IsArray,
+  IsBoolean,
   IsDateString,
   IsIn,
   IsInt,
@@ -133,6 +134,15 @@ export class LiveHealthSampleDto {
 
   @Label(120)
   encoder?: string;
+
+  // One steady copy instead of the usual ones (a weak upload).
+  @IsOptional()
+  @IsBoolean()
+  steadySend?: boolean;
+
+  // The host's picture, 0 black to 100 white.
+  @Measure(100)
+  brightness?: number;
 
   @IsOptional()
   @IsArray()

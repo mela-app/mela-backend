@@ -63,6 +63,8 @@ const READING_SELECT = {
   sendLossPct: true,
   availableOutKbps: true,
   encoder: true,
+  steadySend: true,
+  brightness: true,
   recvKbps: true,
   recvHeight: true,
   recvFps: true,
