@@ -66,6 +66,7 @@ import {
   StreamEndedPayload,
   StreamInviteSentPayload,
   StreamLayoutChangedPayload,
+  StreamRecordingChangedPayload,
   StreamLockedPayload,
   StreamStartedPayload,
   StreamUnlockedPayload,
@@ -454,6 +455,19 @@ export class AuditEventsListener {
       streamId: payload.streamId,
       metadata: { layout: payload.layout },
       ...changesEntry(payload.changes),
+    }));
+  }
+
+  // Only the host can change who can record.
+  @OnEvent(DomainEvents.StreamRecordingChanged)
+  onRecordingChanged(payload: StreamRecordingChangedPayload) {
+    return this.track(async () => ({
+      action: 'stream.recording_changed',
+      actorId: payload.actorId,
+      actorRole: AuditActorRole.HOST,
+      target: await this.streamTarget(payload.streamId),
+      streamId: payload.streamId,
+      metadata: { recordingAllowed: payload.allowed },
     }));
   }
 

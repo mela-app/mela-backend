@@ -80,6 +80,7 @@ export const DomainEvents = {
   GuestMicForceMuteChanged: 'guest.mic_force_mute_changed',
   // The host lets a viewer record their live, or takes that back (docs/features/streams.md).
   RecordingPermissionChanged: 'recording_permission.changed',
+  StreamRecordingChanged: 'stream.recording_changed',
   // Phase 8: admin console and the audit trail (plan §6.8).
   UserLoggedIn: 'user.logged_in',
   UserLoggedOut: 'user.logged_out',
@@ -634,6 +635,14 @@ export interface GuestSpotlightChangedPayload {
 export interface RecordingPermissionChangedPayload {
   streamId: string;
   userId: string;
+  actorId: string;
+  allowed: boolean;
+}
+
+// To the live's whole room: who can record it changed, for every viewer at
+// once (Stream.recordingAllowed). A viewer allowed one by one still may.
+export interface StreamRecordingChangedPayload {
+  streamId: string;
   actorId: string;
   allowed: boolean;
 }

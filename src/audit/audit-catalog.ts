@@ -88,6 +88,7 @@ export const AUDIT_ACTIONS = {
   'stream.started': { category: 'STREAM', label: 'Went live' },
   'stream.ended': { category: 'STREAM', label: 'Live ended' },
   'stream.layout_changed': { category: 'STREAM', label: 'Changed the live layout' },
+  'stream.recording_changed': { category: 'STREAM', label: 'Changed who can record the live' },
   'stream.shared': { category: 'STREAM', label: 'Invited friends to a live' },
   'stream.locked': { category: 'STREAM', label: 'Locked a live' },
   'stream.unlocked': { category: 'STREAM', label: 'Unlocked a live' },

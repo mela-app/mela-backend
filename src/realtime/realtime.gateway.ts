@@ -65,6 +65,7 @@ import {
   RoomChatMuteChangedPayload,
   StreamEndedPayload,
   StreamLayoutChangedPayload,
+  StreamRecordingChangedPayload,
   StreamLockedPayload,
   StreamUnlockedPayload,
   UserSessionsRevokedPayload,
@@ -147,6 +148,8 @@ export interface RoomState {
   // The product shown now (null: none), and how many the live has shown (the 🛍 list).
   showcase: LiveShowcaseView | null;
   shownCount: number;
+  // Who can record, for everyone (Stream.recordingAllowed); see canRecord for the joiner.
+  recordingAllowed: boolean;
 }
 // Only about the joiner themselves - resent on every join, so a reconnect
 // catches up on a mute that started or lifted while they were offline.
@@ -154,8 +157,11 @@ export interface SelfRoomState {
   chatMuted: boolean;
   // While muted, null means until the live ends.
   chatMutedUntil: Date | null;
-  // The host lets them record this live; otherwise the app keeps it out of recordings.
+  // They may record this live (everyone may, or the host let them); otherwise
+  // the app keeps it out of recordings.
   canRecord: boolean;
+  // The host let this viewer in particular - apart from RoomState.recordingAllowed.
+  selfCanRecord: boolean;
 }
 type Failure = { ok: false; error: RealtimeError; retryAfterMs?: number };
 export type Ack = { ok: true } | Failure;
@@ -386,7 +392,10 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       ...state,
       chatMuted: chatMute !== null,
       chatMutedUntil: chatMute?.expiresAt ?? null,
-      canRecord,
+      // Everyone, by the live's setting, or this viewer, allowed by the host;
+      // apart too (recordingAllowed, selfCanRecord) for apps that follow each.
+      canRecord: live.recordingAllowed || canRecord,
+      selfCanRecord: canRecord,
     };
   }
 
@@ -983,6 +992,14 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
     return { ok: true };
   }
 
+  // The whole room: who can record changed for everyone (the host's live setting).
+  @OnEvent(DomainEvents.StreamRecordingChanged)
+  handleStreamRecordingChanged(payload: StreamRecordingChangedPayload) {
+    this.server
+      .to(streamRoom(payload.streamId))
+      .emit('stream:recording', { streamId: payload.streamId, allowed: payload.allowed });
+  }
+
   // Private to that viewer: their app lets recording through for this live, or blocks it again.
   @OnEvent(DomainEvents.RecordingPermissionChanged)
   handleRecordingPermissionChanged(payload: RecordingPermissionChangedPayload) {
@@ -1170,6 +1187,7 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       boardText: string | null;
       boardX: number;
       boardY: number;
+      recordingAllowed: boolean;
     } & ShowcaseColumns,
   ): Promise<RoomState> {
     const streamId = live.id;
@@ -1195,6 +1213,7 @@ export class RealtimeGateway implements OnGatewayInit, OnGatewayConnection, OnGa
       board: boardOf(live),
       showcase: showcase.showcase,
       shownCount: showcase.shownCount,
+      recordingAllowed: live.recordingAllowed,
     };
   }
 

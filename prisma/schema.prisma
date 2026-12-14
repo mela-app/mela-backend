@@ -392,6 +392,11 @@ model Stream {
   showcaseMinimized Boolean           @default(false)
   showcaseX         Float             @default(0.04)
   showcaseY         Float             @default(0.06)
+  // Who can record (docs/features/streams.md, "Who can record"): true lets
+  // every viewer screen-record and screenshot the live; false keeps it out
+  // of recordings except for viewers the host allowed one by one. Chosen on
+  // the go-live screen, changeable during the live.
+  recordingAllowed  Boolean           @default(false)
   // Phase 8: the admin kill switch (plan §6.8). Kept after an unlock, as history.
   lockedById        String?
   lockedReason      String?
