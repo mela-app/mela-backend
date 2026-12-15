@@ -5,6 +5,7 @@ import {
   GuestRequestInitiator,
   NotificationType,
   Prisma,
+  SellerStatus,
   SessionPlatform,
   StreamVisibility,
 } from '@prisma/client';
@@ -281,14 +282,22 @@ export class NotificationsService {
    * an hour, never if Kebede stopped sharing joins. Only followers who may
    * watch that live, nobody blocked either way with Kebede or the host, not
    * the host, and nobody who switched these alerts off (in-app included).
+   * Never for a seller (product owner, 2026-12-14): a shop's followers hear
+   * when it goes live itself, not each live it drops in on.
    */
   @OnEvent(DomainEvents.ViewerJoinedLive)
   async onViewerJoinedLive(payload: ViewerJoinedLivePayload): Promise<void> {
     const viewer = await this.prisma.user.findUnique({
       where: { id: payload.viewerId },
-      select: { ...PROFILE_SUMMARY_SELECT, shareLiveJoins: true, status: true },
+      select: {
+        ...PROFILE_SUMMARY_SELECT,
+        shareLiveJoins: true,
+        status: true,
+        sellerProfile: { select: { status: true } },
+      },
     });
     if (!viewer || !viewer.shareLiveJoins || viewer.status !== 'ACTIVE') return;
+    if (isSellerNow(viewer.sellerProfile?.status)) return;
     if (!(await this.claimJoinNotice(payload.streamId, payload.viewerId))) return;
 
     const followers = await this.prisma.follow.findMany({
@@ -890,4 +899,10 @@ export class NotificationsService {
       }
     }
   }
+}
+
+// A seller as followers know them: selling, or paused for now. Not a closed,
+// revoked or rejected shop, nor one still applying - those are just people.
+function isSellerNow(status: SellerStatus | undefined): boolean {
+  return status === SellerStatus.APPROVED || status === SellerStatus.PAUSED;
 }
