@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { PRODUCT_PHOTOS_MAX } from './product-rules';
 
 /**
  * How products look to buyers in lists: a seller's shop, the Shopping feed and
@@ -7,7 +8,9 @@ import { Prisma } from '@prisma/client';
 
 export const PERSON = { id: true, username: true, displayName: true, avatarUrl: true } as const;
 
-// What a card in a shop or a list needs: not the description.
+// What a card in a shop or a list needs: not the description. Every photo
+// (at most PRODUCT_PHOTOS_MAX), so a buyer can swipe through them on the
+// card before opening the product (product owner, 2026-12-14).
 export const CARD_SELECT = {
   id: true,
   title: true,
@@ -19,7 +22,7 @@ export const CARD_SELECT = {
   stock: true,
   status: true,
   createdAt: true,
-  photos: { orderBy: { position: 'asc' }, take: 1, select: { url: true } },
+  photos: { orderBy: { position: 'asc' }, take: PRODUCT_PHOTOS_MAX, select: { url: true } },
   _count: { select: { photos: true } },
 } satisfies Prisma.ProductSelect;
 
@@ -46,6 +49,8 @@ export function cardView(row: CardRow) {
     stock: row.stock,
     status: row.status,
     coverUrl: row.photos[0]?.url ?? null,
+    // The cover first. Apps before 2026-12-14 read coverUrl and photoCount only.
+    photoUrls: row.photos.map((photo) => photo.url),
     photoCount: row._count.photos,
     createdAt: row.createdAt,
   };

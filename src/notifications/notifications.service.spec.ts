@@ -227,6 +227,38 @@ describe('NotificationsService', () => {
       );
     });
 
+    it('never for a seller - selling or paused - who drops in on a live', async () => {
+      for (const status of ['APPROVED', 'PAUSED']) {
+        prisma.user.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
+          Promise.resolve(
+            where.id === KEBEDE
+              ? { ...kebede, sellerProfile: { status } }
+              : { id: HOST, displayName: 'Abebe' },
+          ),
+        );
+
+        await service().onViewerJoinedLive(payload);
+      }
+
+      expect(prisma.notification.createManyAndReturn).not.toHaveBeenCalled();
+      expect(pushQueue.enqueue).not.toHaveBeenCalled();
+      expect(redisClient.set).not.toHaveBeenCalled();
+    });
+
+    it('a shop no longer selling (closed) is just a person again: followers hear', async () => {
+      prisma.user.findUnique.mockImplementation(({ where }: { where: { id: string } }) =>
+        Promise.resolve(
+          where.id === KEBEDE
+            ? { ...kebede, sellerProfile: { status: 'CLOSED' } }
+            : { id: HOST, displayName: 'Abebe' },
+        ),
+      );
+
+      await service().onViewerJoinedLive(payload);
+
+      expect(recipients()).toEqual(['f1', 'f2']);
+    });
+
     it('only once per live per joiner', async () => {
       redisClient.set.mockResolvedValue(null);
 

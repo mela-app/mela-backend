@@ -363,6 +363,7 @@ describe('RealtimeGateway', () => {
         chatMuted: false,
         chatMutedUntil: null,
         canRecord: false,
+        selfCanRecord: false,
       });
       expect(socket.join).toHaveBeenCalledWith(`stream:${LIVE}`);
       expect(presence.addViewer).toHaveBeenCalledWith(LIVE, 'viewer-1', 'socket-1');
@@ -433,6 +434,24 @@ describe('RealtimeGateway', () => {
 
       expect(ack).toMatchObject({ ok: true, canRecord: true });
       expect(recordingPermissions.isAllowed).toHaveBeenCalledWith(LIVE, 'viewer-1');
+    });
+
+    it('a live open to recording lets every joiner record, and says which allowed it', async () => {
+      streams.findLive.mockResolvedValueOnce({
+        id: LIVE,
+        hostId: 'host-1',
+        layout: StreamLayout.SPLIT,
+        recordingAllowed: true,
+      });
+
+      const ack = await makeGateway().onStreamJoin(fakeSocket() as never, { streamId: LIVE });
+
+      expect(ack).toMatchObject({
+        ok: true,
+        canRecord: true,
+        recordingAllowed: true,
+        selfCanRecord: false,
+      });
     });
 
     it('tells a joiner about their own chat mute, so a reconnect catches up on one it missed', async () => {
@@ -1026,6 +1045,17 @@ describe('RealtimeGateway', () => {
 
     expect(server.in).toHaveBeenCalledWith('user:user-1');
     expect(disconnectSockets).toHaveBeenCalledWith(true);
+  });
+
+  it('tells the whole room when the host changes who can record', () => {
+    makeGateway().handleStreamRecordingChanged({
+      streamId: LIVE,
+      actorId: 'host-1',
+      allowed: true,
+    });
+
+    expect(server.to).toHaveBeenCalledWith(`stream:${LIVE}`);
+    expect(roomEmit).toHaveBeenCalledWith('stream:recording', { streamId: LIVE, allowed: true });
   });
 
   it('broadcasts a chat delete to the room once the domain event fires', () => {

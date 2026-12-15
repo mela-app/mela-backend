@@ -27,6 +27,7 @@ import { ListStreamsQueryDto } from './dto/list-streams.dto';
 import { MentionSuggestionsQueryDto } from './dto/mention-suggestions-query.dto';
 import { MuteChatDto } from './dto/mute-chat.dto';
 import { UpdateModeratorCapabilitiesDto } from './dto/update-moderator-capabilities.dto';
+import { UpdateRecordingDto } from './dto/update-recording.dto';
 import { UpdateStreamLayoutDto } from './dto/update-stream-layout.dto';
 import { ViewersQueryDto } from './dto/viewers-query.dto';
 import { StreamsService } from './streams.service';
@@ -72,13 +73,18 @@ export class StreamsController {
     return this.streamsService.join(id, user.id);
   }
 
-  // The home screen's silent preview of the live in view - many while scrolling.
+  // The home screen's silent preview of the live in view - many while
+  // scrolling. Without an account too (a public live only): the video plays
+  // on Home, but joining the live and its chat take an account.
   @Post(':id/preview')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(OptionalJwtAuthGuard)
   @HttpCode(HttpStatus.OK)
   @Throttle({ default: { ttl: 60_000, limit: 120 } })
-  preview(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string) {
-    return this.streamsService.preview(id, user.id);
+  preview(
+    @CurrentUser() user: AuthenticatedUser | undefined,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.streamsService.preview(id, user?.id);
   }
 
   // The share page's player: anyone may watch; everything else takes an account.
@@ -122,6 +128,18 @@ export class StreamsController {
     @Body() dto: UpdateStreamLayoutDto,
   ) {
     return this.streamsService.updateLayout(id, user.id, dto.layout);
+  }
+
+  // Who can record the live, for every viewer at once - the host's call.
+  @Put(':id/recording')
+  @UseGuards(JwtAuthGuard)
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  updateRecording(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateRecordingDto,
+  ) {
+    return this.streamsService.updateRecording(id, user.id, dto.allowed);
   }
 
   @Get(':id/viewers')

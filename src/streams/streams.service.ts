@@ -32,6 +32,7 @@ import {
   LiveAccessRevokedPayload,
   StreamEndedPayload,
   StreamLayoutChangedPayload,
+  StreamRecordingChangedPayload,
   StreamLockedPayload,
   StreamStartedPayload,
   StreamUnlockedPayload,
@@ -41,6 +42,7 @@ import {
 } from '../common/events/domain-events';
 import { canWatchHidden, STAFF_WATCH_REFUSAL } from './staff-watch';
 import {
+  ANONYMOUS_VIEWER_PREFIX,
   HOST_HEARTBEAT_TTL_SECONDS,
   LivePresenceService,
 } from '../common/presence/live-presence.service';
@@ -217,6 +219,7 @@ export class StreamsService {
         category: dto.category,
         layout: dto.layout,
         visibility: dto.visibility ?? scheduled?.visibility,
+        recordingAllowed: dto.recordingAllowed,
         status: StreamStatus.LIVE,
         videoProvider: videoProvider.kind,
         channelName,
@@ -589,6 +592,7 @@ export class StreamsService {
         boardText: true,
         boardX: true,
         boardY: true,
+        recordingAllowed: true,
         ...SHOWCASE_COLUMNS,
       },
     });
@@ -658,8 +662,12 @@ export class StreamsService {
       // A pending invite lets a viewer arriving from a GUEST_INVITE
       // notification answer it; a pending request restores the raised hand.
       selfGuestRequest,
-      // The app keeps the live out of screen recordings unless the host allowed this viewer.
-      canRecord,
+      // The app keeps the live out of screen recordings unless the host
+      // allowed everyone (recordingAllowed) or this viewer (selfCanRecord) -
+      // apart, so one turned off later doesn't take the other with it.
+      canRecord: stream.recordingAllowed || canRecord,
+      recordingAllowed: stream.recordingAllowed,
+      selfCanRecord: canRecord,
       // Meaningless (but harmless) for a LiveKit stream, where a client
       // instead correlates the host by identity=userId directly - lets an
       // Agora viewer tell the host's video tile apart from a guest's.
@@ -679,9 +687,14 @@ export class StreamsService {
    * carry on as the live once tapped (the app still joins, to be counted)
    * without clashing with the viewer's own.
    */
-  async preview(streamId: string, viewerId: string) {
+  async preview(streamId: string, viewerId?: string) {
     const stream = await this.getLiveOrThrow(streamId);
-    if (!(await this.isStaffWatcher(viewerId))) {
+    if (!viewerId) {
+      // Browsing without an account: the picture of a public live only, under
+      // a fresh anonymous identity. Joining it (and its chat) takes an account.
+      await this.assertCanWatch(stream, undefined);
+      viewerId = `${ANONYMOUS_VIEWER_PREFIX}${randomUUID()}`;
+    } else if (!(await this.isStaffWatcher(viewerId))) {
       await this.assertNotBlocked(stream.hostId, viewerId);
       await this.assertCanWatch(stream, viewerId);
       if (await this.roomBans.isBanned(stream.hostId, viewerId, streamId)) {
@@ -732,6 +745,8 @@ export class StreamsService {
       rtcToken,
       watchTicket: ticket,
       isFollowingHost,
+      // Recording follows the live's setting; nobody without an account is allowed one by one.
+      canRecord: stream.recordingAllowed,
       pinnedMessage,
       activeGuests,
       hostAgoraUid: agoraUidFor(stream.hostId),
@@ -896,6 +911,31 @@ export class StreamsService {
     } satisfies StreamLayoutChangedPayload);
 
     return updated;
+  }
+
+  /**
+   * Who can record the live, for every viewer at once (docs/features/streams.md,
+   * "Recording permission"): the host's call. Viewers' phones follow at once
+   * (`stream:recording`); late joiners get it with the room state.
+   */
+  async updateRecording(streamId: string, requesterId: string, allowed: boolean) {
+    const stream = await this.getLiveOrThrow(streamId);
+    if (stream.hostId !== requesterId) {
+      throw new ForbiddenException('Only the host can change who can record');
+    }
+    if (stream.recordingAllowed !== allowed) {
+      const { count } = await this.prisma.stream.updateMany({
+        where: { id: streamId, status: StreamStatus.LIVE },
+        data: { recordingAllowed: allowed },
+      });
+      if (count === 0) throw new NotFoundException('This live has ended');
+      this.events.emit(DomainEvents.StreamRecordingChanged, {
+        streamId,
+        actorId: requesterId,
+        allowed,
+      } satisfies StreamRecordingChangedPayload);
+    }
+    return { recordingAllowed: allowed };
   }
 
   /** Host, or a moderator holding `BAN_USERS` (plan §6.4/§6.9), force-disconnects a participant. */

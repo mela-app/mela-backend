@@ -1,5 +1,5 @@
 import { StreamLayout, StreamVisibility } from '@prisma/client';
-import { IsEnum, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
+import { IsBoolean, IsEnum, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
 
 export class CreateStreamDto {
   // Not asked any more (client request, 2026-10) - older apps still send it.
@@ -24,6 +24,12 @@ export class CreateStreamDto {
   @IsOptional()
   @IsEnum(StreamVisibility)
   visibility?: StreamVisibility;
+
+  // Who can record: true lets every viewer screen-record the live (docs/features/streams.md,
+  // "Recording permission"). Omitted → nobody but those the host allows one by one.
+  @IsOptional()
+  @IsBoolean()
+  recordingAllowed?: boolean;
 
   // Going live from one of the host's scheduled lives: its reminders turn
   // into "live now" notifications (docs/features/streams.md).

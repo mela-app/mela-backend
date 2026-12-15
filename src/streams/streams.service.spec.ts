@@ -364,6 +364,42 @@ describe('StreamsService', () => {
     expect(events.emit).not.toHaveBeenCalled();
   });
 
+  it('previews a public live for someone without an account, under a fresh anonymous identity', async () => {
+    prisma.stream.findUnique.mockResolvedValue({
+      id: 's1',
+      hostId: 'host-1',
+      status: StreamStatus.LIVE,
+      visibility: StreamVisibility.PUBLIC,
+      videoProvider: VideoProviderKind.LIVEKIT,
+      channelName: 'stream_s1',
+    });
+    const service = makeService();
+
+    await service.preview('s1');
+
+    expect(videoProvider.mintToken).toHaveBeenCalledWith({
+      channelName: 'stream_s1',
+      userId: expect.stringMatching(/^preview-web-[0-9a-f-]{36}$/),
+      role: 'audience',
+    });
+    expect(events.emit).not.toHaveBeenCalled();
+  });
+
+  it("refuses a followers' live's preview to someone without an account", async () => {
+    prisma.stream.findUnique.mockResolvedValue({
+      id: 's1',
+      hostId: 'host-1',
+      status: StreamStatus.LIVE,
+      visibility: StreamVisibility.FOLLOWERS,
+      videoProvider: VideoProviderKind.LIVEKIT,
+      channelName: 'stream_s1',
+    });
+    const service = makeService();
+
+    await expect(service.preview('s1')).rejects.toThrow();
+    expect(videoProvider.mintToken).not.toHaveBeenCalled();
+  });
+
   it('refuses a preview of a live the viewer may not watch', async () => {
     prisma.stream.findUnique.mockResolvedValue({
       id: 's1',
@@ -1881,6 +1917,39 @@ describe('StreamsService', () => {
         NotFoundException,
       );
       expect(recordingPermissions.allow).not.toHaveBeenCalled();
+    });
+
+    it('the host sets who can record for the whole live, and the room is told', async () => {
+      await expect(makeService().updateRecording('s1', 'host-1', true)).resolves.toEqual({
+        recordingAllowed: true,
+      });
+      expect(prisma.stream.updateMany).toHaveBeenCalledWith({
+        where: { id: 's1', status: StreamStatus.LIVE },
+        data: { recordingAllowed: true },
+      });
+      expect(events.emit).toHaveBeenCalledWith(DomainEvents.StreamRecordingChanged, {
+        streamId: 's1',
+        actorId: 'host-1',
+        allowed: true,
+      });
+    });
+
+    it('setting it to what it already is changes nothing; only the host may', async () => {
+      prisma.stream.findUnique.mockResolvedValue({
+        id: 's1',
+        hostId: 'host-1',
+        status: StreamStatus.LIVE,
+        recordingAllowed: true,
+      });
+      await makeService().updateRecording('s1', 'host-1', true);
+      expect(prisma.stream.updateMany).not.toHaveBeenCalled();
+      await expect(makeService().updateRecording('s1', 'fan-1', false)).rejects.toThrow(
+        ForbiddenException,
+      );
+      expect(events.emit).not.toHaveBeenCalledWith(
+        DomainEvents.StreamRecordingChanged,
+        expect.anything(),
+      );
     });
   });
 
