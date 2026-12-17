@@ -32,7 +32,7 @@ import {
 import { pageArgs, PageQueryDto, toPage } from '../common/pagination/page-query.dto';
 import { PrismaService } from '../common/prisma/prisma.service';
 import { STORAGE_PROVIDER, StorageProvider } from '../common/storage/storage-provider.interface';
-import { productLimitOf } from '../sellers/seller-rules';
+import { photoLimitOf, productLimitOf } from '../sellers/seller-rules';
 import { SellersService } from '../sellers/sellers.service';
 import { SocialService } from '../social/social.service';
 import {
@@ -179,11 +179,17 @@ export class ProductsService {
       }),
     ]);
     const limit = productLimitOf(seller);
+    const photoLimit = photoLimitOf(seller);
+    const photoCount = rows.reduce((sum, row) => sum + row.photos.length, 0);
     return {
       products: rows.map((row) => this.ownView(row)),
       count: rows.length,
       limit,
-      canAdd: seller.status === SellerStatus.APPROVED && rows.length < limit,
+      // Photos across the whole shop (photoLimitOf): a new product needs one free.
+      photoCount,
+      photoLimit,
+      canAdd:
+        seller.status === SellerStatus.APPROVED && rows.length < limit && photoCount < photoLimit,
       removed,
     };
   }
@@ -223,9 +229,10 @@ export class ProductsService {
     const seller = await this.sellers.assertSelling(userId);
     const clean = await this.clean(userId, input);
     const limit = productLimitOf(seller);
+    const photoLimit = photoLimitOf(seller);
     const created = await this.prisma.$transaction(async (tx) => {
-      // One at a time per seller, so two taps at once can't both slip under the limit.
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`products:${userId}`}))`;
+      // One at a time per seller, so two taps at once can't both slip under the limits.
+      await this.lockShop(tx, userId);
       const count = await tx.product.count({
         where: { sellerId: userId, status: { in: [...IN_SHOP_STATUSES] } },
       });
@@ -235,6 +242,10 @@ export class ProductsService {
           code: 'PRODUCT_LIMIT_REACHED',
           limit,
         });
+      }
+      const used = await this.shopPhotoCount(tx, userId);
+      if (used + clean.photos.length > photoLimit) {
+        throw this.photoLimitReached(photoLimit, used);
       }
       const product = await tx.product.create({
         data: {
@@ -267,7 +278,7 @@ export class ProductsService {
 
   /** Changes a product - the fields sent, the rest as they are. Also while paused. */
   async update(userId: string, productId: string, input: Partial<ProductInput>) {
-    await this.assertMayManage(userId);
+    const seller = await this.assertMayManage(userId);
     const current = await this.findOwn(userId, productId);
     const clean = await this.clean(userId, {
       title: input.title ?? current.title,
@@ -287,7 +298,19 @@ export class ProductsService {
     if (fields.length === 0) return this.ownView(current);
 
     const photosChanged = fields.includes('photos');
+    // More photos than it had: they must fit the shop's photo limit. Fewer or
+    // the same always go through - a shop over it (from before the limit) can
+    // still edit, and get under it.
+    const morePhotos = clean.photos.length > current.photos.length;
     const updated = await this.prisma.$transaction(async (tx) => {
+      if (morePhotos) {
+        await this.lockShop(tx, userId);
+        const photoLimit = photoLimitOf(seller);
+        const others = await this.shopPhotoCount(tx, userId, productId);
+        if (others + clean.photos.length > photoLimit) {
+          throw this.photoLimitReached(photoLimit, others + current.photos.length);
+        }
+      }
       // Only while it's still in the shop: a delete or staff's removal meanwhile wins.
       const { count } = await tx.product.updateMany({
         where: { id: productId, sellerId: userId, status: { in: [...IN_SHOP_STATUSES] } },
@@ -712,7 +735,7 @@ export class ProductsService {
   private async assertMayManage(userId: string) {
     const seller = await this.prisma.sellerProfile.findUnique({
       where: { userId },
-      select: { status: true },
+      select: { status: true, plan: true, productLimit: true },
     });
     if (
       !seller ||
@@ -720,6 +743,39 @@ export class ProductsService {
     ) {
       throw this.notASeller();
     }
+    return seller;
+  }
+
+  // One change to a seller's shop size at a time - adding a product, or more
+  // photos to one - so two at once can't both slip under the limits.
+  private async lockShop(tx: Prisma.TransactionClient, userId: string) {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`products:${userId}`}))`;
+  }
+
+  // Photos on the seller's products in the shop (sold out and hidden too), but [exceptProductId]'s.
+  private shopPhotoCount(tx: Prisma.TransactionClient, userId: string, exceptProductId?: string) {
+    return tx.productPhoto.count({
+      where: {
+        product: {
+          sellerId: userId,
+          status: { in: [...IN_SHOP_STATUSES] },
+          ...(exceptProductId && { id: { not: exceptProductId } }),
+        },
+      },
+    });
+  }
+
+  private photoLimitReached(limit: number, used: number) {
+    const left = Math.max(0, limit - used);
+    return new ConflictException({
+      message:
+        left === 0
+          ? `Your shop can have ${limit} photos in all, and they're used. Remove a photo or a product to add more.`
+          : `Your shop can have ${limit} photos in all - ${left} left.`,
+      code: 'PHOTO_LIMIT_REACHED',
+      limit,
+      left,
+    });
   }
 
   private async findOwn(userId: string, productId: string): Promise<ProductRow> {

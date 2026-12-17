@@ -41,6 +41,7 @@ describe('ProductsService', () => {
       deleteMany: jest.fn(),
       createMany: jest.fn(),
       findMany: jest.fn().mockResolvedValue([]),
+      count: jest.fn().mockResolvedValue(0),
     },
     reportCase: { count: jest.fn().mockResolvedValue(0) },
     auditLog: { findMany: jest.fn().mockResolvedValue([]) },
@@ -129,7 +130,8 @@ describe('ProductsService', () => {
     social.isBlockedEitherWay.mockResolvedValue(false);
     bannedPhrases.match.mockResolvedValue([]);
     sellers.assertSelling.mockResolvedValue(seller);
-    prisma.sellerProfile.findUnique.mockResolvedValue({ status: SellerStatus.APPROVED });
+    prisma.sellerProfile.findUnique.mockResolvedValue(seller);
+    prisma.productPhoto.count.mockResolvedValue(0);
   });
 
   describe('adding', () => {
@@ -180,6 +182,22 @@ describe('ProductsService', () => {
       expect(prisma.product.create).not.toHaveBeenCalled();
     });
 
+    it('counts every product in the shop against the limit - any category, sold out and hidden too', async () => {
+      prisma.product.count.mockResolvedValue(5);
+      await expect(
+        service().create('s1', { ...input, category: ProductCategory.ELECTRONICS }),
+      ).rejects.toMatchObject({ response: { code: 'PRODUCT_LIMIT_REACHED' } });
+
+      // One count for the whole shop: no category in it, so 5 is 5 across categories.
+      expect(prisma.product.count).toHaveBeenCalledWith({
+        where: { sellerId: 's1', status: { in: [ProductStatus.ACTIVE, ProductStatus.SOLD_OUT] } },
+      });
+      // Under the seller's own lock, so two adds at once can't both slip in.
+      expect(String(prisma.$executeRaw.mock.calls[0][0].join('?'))).toContain(
+        'pg_advisory_xact_lock',
+      );
+    });
+
     it("follows staff's own limit for the seller", async () => {
       sellers.assertSelling.mockResolvedValue({ ...seller, productLimit: 50 });
       prisma.product.count.mockResolvedValue(10);
@@ -226,6 +244,94 @@ describe('ProductsService', () => {
       await expect(service().createPhotoUploadUrl('s1', 'image/jpeg')).rejects.toBeInstanceOf(
         ForbiddenException,
       );
+    });
+  });
+
+  describe('photos: 5 in all per seller, across their products', () => {
+    it('a new product must fit the photos left in the shop', async () => {
+      // 4 used elsewhere, this one brings 2.
+      prisma.productPhoto.count.mockResolvedValue(4);
+      await expect(service().create('s1', input)).rejects.toMatchObject({
+        response: { code: 'PHOTO_LIMIT_REACHED', limit: 5, left: 1 },
+      });
+      expect(prisma.product.create).not.toHaveBeenCalled();
+      // Counted over the whole shop - sold out and hidden too - under the lock.
+      expect(prisma.productPhoto.count).toHaveBeenCalledWith({
+        where: {
+          product: {
+            sellerId: 's1',
+            status: { in: [ProductStatus.ACTIVE, ProductStatus.SOLD_OUT] },
+          },
+        },
+      });
+      expect(String(prisma.$executeRaw.mock.calls[0][0].join('?'))).toContain(
+        'pg_advisory_xact_lock',
+      );
+    });
+
+    it('one product with 5 photos, or five with 1 each: exactly 5 fits', async () => {
+      prisma.productPhoto.count.mockResolvedValue(3);
+      prisma.product.create.mockResolvedValue({ id: 'p1' });
+      prisma.product.findUniqueOrThrow.mockResolvedValue(product());
+      await expect(service().create('s1', input)).resolves.toBeDefined();
+    });
+
+    it("an edit adding photos must fit what the shop's other products leave", async () => {
+      prisma.product.findFirst.mockResolvedValue(product());
+      // Other products hold 3; this one goes from 2 to 3 photos = 6.
+      prisma.productPhoto.count.mockResolvedValue(3);
+      await expect(
+        service().update('s1', 'p1', { photos: [key1, key2, key3] }),
+      ).rejects.toMatchObject({
+        response: { code: 'PHOTO_LIMIT_REACHED', limit: 5, left: 0 },
+      });
+      expect(prisma.productPhoto.count).toHaveBeenCalledWith({
+        where: {
+          product: {
+            sellerId: 's1',
+            status: { in: [ProductStatus.ACTIVE, ProductStatus.SOLD_OUT] },
+            id: { not: 'p1' },
+          },
+        },
+      });
+      expect(prisma.productPhoto.createMany).not.toHaveBeenCalled();
+    });
+
+    it('fewer or the same photos always go through - a shop over the limit can still edit', async () => {
+      prisma.product.findFirst.mockResolvedValue(product());
+      prisma.product.findUniqueOrThrow.mockResolvedValue(
+        product({ photos: [product().photos[0]] }),
+      );
+      prisma.productPhoto.count.mockResolvedValue(20);
+
+      await service().update('s1', 'p1', { photos: [key1] });
+      await service().update('s1', 'p1', { priceMinor: 99_000 });
+
+      expect(prisma.productPhoto.count).not.toHaveBeenCalled();
+    });
+
+    it('the list says how many photos are used, and a full shop adds no product', async () => {
+      prisma.product.findMany
+        .mockResolvedValueOnce([
+          product(),
+          product({ id: 'p2' }),
+          product({ id: 'p3', photos: [product().photos[0]] }),
+        ])
+        .mockResolvedValueOnce([]);
+      await expect(service().mine('s1', now)).resolves.toMatchObject({
+        count: 3,
+        photoCount: 5,
+        photoLimit: 5,
+        canAdd: false,
+      });
+    });
+
+    it("staff's own limit raises the photos too", async () => {
+      sellers.assertSelling.mockResolvedValue({ ...seller, productLimit: 50 });
+      prisma.productPhoto.count.mockResolvedValue(10);
+      prisma.product.create.mockResolvedValue({ id: 'p1' });
+      prisma.product.findUniqueOrThrow.mockResolvedValue(product());
+      await expect(service().create('s1', input)).resolves.toBeDefined();
     });
   });
 
