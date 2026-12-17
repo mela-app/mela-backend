@@ -67,6 +67,17 @@ export function productLimitOf(seller: { plan: SellerPlan; productLimit: number 
 }
 
 /**
+ * How many photos the seller may keep across all their products (product
+ * owner, 2026-12-16): the same number as their product limit - on the free
+ * plan 5 in all, so one product with 5 photos or five with 1 each. Staff's
+ * own limit raises both. Every product needs a photo, so this also keeps
+ * them within their product limit.
+ */
+export function photoLimitOf(seller: { plan: SellerPlan; productLimit: number | null }): number {
+  return productLimitOf(seller);
+}
+
+/**
  * When the person may send a new application: now (null) when they never
  * applied or closed their shop themselves; a date after a rejection or a
  * revoke; never (undefined) while one is waiting or they already sell.
